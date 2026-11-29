@@ -1,7 +1,9 @@
 export type ColorMode = 'light' | 'dark';
 export type AppearanceMode = ColorMode | 'theme';
+export type WalkingPetChoice = 'cat' | 'dog' | 'both' | 'off';
 export const APPEARANCE_RESTORED = 'capmoney:appearance-restored';
 export const MAX_WALLPAPER_DATA_LENGTH = 450_000;
+export const MAX_WALLPAPER_BLUR = 24;
 
 type Palette = {
   bg: string; glow: string; panel: string; tint: string; line: string;
@@ -79,11 +81,13 @@ export const WALLPAPER_FILTERS = [
   { id: 'mono', label: 'Đen trắng', css: 'grayscale(1)' },
   { id: 'soft', label: 'Dịu', css: 'contrast(.82) saturate(.72) brightness(1.08)' },
   { id: 'vivid', label: 'Rực rỡ', css: 'saturate(1.55) contrast(1.08)' },
-  { id: 'blur', label: 'Làm mờ', css: 'blur(8px)' },
 ] as const;
 
-export type Wallpaper = { src: string; filter: typeof WALLPAPER_FILTERS[number]['id'] };
+export type Wallpaper = { src: string; filter: typeof WALLPAPER_FILTERS[number]['id']; blur: number };
 
-export function wallpaperFilter(id: Wallpaper['filter']) {
-  return WALLPAPER_FILTERS.find(filter => filter.id === id)?.css ?? 'none';
+export function wallpaperFilter({ filter, blur }: Wallpaper, blurScale = 1) {
+  const color = WALLPAPER_FILTERS.find(item => item.id === filter)?.css ?? 'none';
+  if (!blur) return color;
+  const soften = `blur(${blur * blurScale}px)`;
+  return color === 'none' ? soften : `${color} ${soften}`;
 }

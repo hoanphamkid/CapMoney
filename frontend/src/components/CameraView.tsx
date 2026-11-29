@@ -1,5 +1,5 @@
 import { Camera, Flashlight, ImagePlus, RefreshCcw, SquarePen, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ImageCropModal } from './ImageCropModal';
 
 type CameraViewProps = {
@@ -9,56 +9,103 @@ type CameraViewProps = {
   onClose: () => void;
 };
 
+const cameraMessages = {
+  loading: { title: 'Đang mở camera…', description: 'Cho phép truy cập camera nếu trình duyệt hỏi.' },
+  denied: { title: 'Chưa cấp quyền Camera', description: 'Hãy cho phép quyền truy cập Camera hoặc chọn ảnh từ thư viện.' },
+  unsupported: { title: 'Camera chưa khả dụng', description: 'Bạn có thể chọn ảnh từ thư viện để tiếp tục.' },
+  unavailable: { title: 'Không mở được camera', description: 'Hãy thử mở lại camera hoặc chọn ảnh từ thư viện.' },
+  'preview-error': { title: 'Chưa phát được hình camera', description: 'Bấm Bật xem trước để hiển thị hình camera.' },
+} as const;
+
+type CameraStatus = keyof typeof cameraMessages | 'ready';
+
 export function CameraView({ onCaptured, onSelected, onManual, onClose }: CameraViewProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [flash, setFlash] = useState(false);
-  const [permission, setPermission] = useState<'loading' | 'granted' | 'denied' | 'unsupported'>('loading');
-  const [error, setError] = useState('');
+  const [status, setStatus] = useState<CameraStatus>('loading');
+  const [attempt, setAttempt] = useState(0);
   const [pendingCropFile, setPendingCropFile] = useState<File | null>(null);
+  const isCropping = pendingCropFile !== null;
+
+  const playPreview = useCallback(async (video: HTMLVideoElement, stream: MediaStream) => {
+    let nextStatus: CameraStatus = 'ready';
+    try {
+      await video.play();
+    } catch {
+      nextStatus = 'preview-error';
+    }
+    if (streamRef.current === stream && video.srcObject === stream) setStatus(nextStatus);
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    const start = async () => {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setPermission('unsupported');
-        return;
-      }
+    const video = videoRef.current;
+    if (isCropping || !video) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setStatus('unsupported');
+      return;
+    }
+
+    let active = true;
+    let openedStream: MediaStream | null = null;
+    setStatus('loading');
+    setFlash(false);
+
+    async function startCamera(preview: HTMLVideoElement) {
+      // Let the previous effect clean up before requesting the camera.
+      await Promise.resolve();
+      if (!active) return;
+
+      let stream: MediaStream;
       try {
-        streamRef.current?.getTracks().forEach(track => track.stop());
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode, width: { ideal: 1080 }, height: { ideal: 1080 } },
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facingMode }, width: { ideal: 1080 }, height: { ideal: 1080 } },
           audio: false,
         });
-        if (cancelled) {
-          stream.getTracks().forEach(track => track.stop());
-          return;
+      } catch (caught) {
+        if (active) {
+          const denied = (caught instanceof DOMException || caught instanceof Error) && caught.name === 'NotAllowedError';
+          setStatus(denied ? 'denied' : 'unavailable');
         }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-        }
-        setPermission('granted');
-        setError('');
-      } catch {
-        setPermission('denied');
-        setError('Hãy cho phép quyền truy cập Camera hoặc chọn ảnh từ thư viện.');
+        return;
       }
-    };
-    void start();
+      if (!active) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+
+      openedStream = stream;
+      streamRef.current = stream;
+      preview.muted = true;
+      preview.srcObject = stream;
+      await playPreview(preview, stream);
+    }
+
+    void startCamera(video);
     return () => {
-      cancelled = true;
-      streamRef.current?.getTracks().forEach(track => track.stop());
-      streamRef.current = null;
+      active = false;
+      if (!openedStream) return;
+      if (streamRef.current === openedStream) streamRef.current = null;
+      if (video.srcObject === openedStream) video.srcObject = null;
+      openedStream.getTracks().forEach(track => track.stop());
     };
-  }, [facingMode]);
+  }, [facingMode, isCropping, attempt, playPreview]);
+
+  function retryCamera() {
+    const video = videoRef.current;
+    const stream = streamRef.current;
+    if (status === 'preview-error' && video && stream) {
+      void playPreview(video, stream);
+    } else {
+      setAttempt(current => current + 1);
+    }
+  }
 
   const capture = () => {
     const video = videoRef.current;
-    if (permission === 'granted' && video && video.readyState >= 2) {
+    if (status === 'ready' && video && video.readyState >= 2) {
       const canvas = document.createElement('canvas');
       const size = Math.min(video.videoWidth || 720, video.videoHeight || 720);
       const sx = ((video.videoWidth || size) - size) / 2;
@@ -129,6 +176,8 @@ export function CameraView({ onCaptured, onSelected, onManual, onClose }: Camera
     );
   }
 
+  const message = status === 'ready' ? null : cameraMessages[status];
+
   return (
     <div className="cm-camera-modal" onClick={onClose}>
       <div className="cm-camera-sheet" onClick={event => event.stopPropagation()}>
@@ -152,22 +201,22 @@ export function CameraView({ onCaptured, onSelected, onManual, onClose }: Camera
             </div>
           </div>
 
-          {permission === 'granted' ? (
-            <video ref={videoRef} playsInline muted className="cm-camera-video" />
-          ) : (
+          <video ref={videoRef} autoPlay playsInline muted className="cm-camera-video" aria-hidden="true" />
+          {message && (
             <div className="cm-camera-fallback">
               <Camera size={38} />
-              <strong>
-                {permission === 'loading'
-                  ? 'Đang mở camera…'
-                  : permission === 'denied'
-                    ? 'Chưa cấp quyền Camera'
-                    : 'Thiết bị không có Camera'}
-              </strong>
-              <p>{error || 'Bấm nút chụp bên dưới hoặc chọn ảnh từ thư viện để tiếp tục nhập số tiền.'}</p>
-              <button type="button" className="cm-library-pill" onClick={() => inputRef.current?.click()}>
-                <ImagePlus size={16} /> Chọn ảnh từ thư viện
-              </button>
+              <strong role="status">{message.title}</strong>
+              <p>{message.description}</p>
+              <div className="cm-camera-fallback-actions">
+                {status !== 'loading' && status !== 'unsupported' && (
+                  <button type="button" className="cm-library-pill" onClick={retryCamera}>
+                    <RefreshCcw size={16} /> {status === 'preview-error' ? 'Bật xem trước' : 'Thử lại camera'}
+                  </button>
+                )}
+                <button type="button" className="cm-library-pill" onClick={() => inputRef.current?.click()}>
+                  <ImagePlus size={16} /> Chọn ảnh từ thư viện
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -187,6 +236,7 @@ export function CameraView({ onCaptured, onSelected, onManual, onClose }: Camera
             type="button"
             className="cm-shutter-btn"
             onClick={capture}
+            disabled={status === 'loading' || status === 'preview-error'}
             aria-label="Chụp ảnh"
           >
             <span className="cm-shutter-inner" />

@@ -1,5 +1,5 @@
-html[data-color-mode='light'] { color-scheme: light; --wallpaper-scrim: rgb(250 252 255 / 62%); }
-html[data-color-mode='dark'] { color-scheme: dark; --wallpaper-scrim: rgb(12 15 20 / 71%); }
+html[data-color-mode='light'] { color-scheme: light; --wallpaper-scrim: rgb(250 252 255 / 67%); --wallpaper-panel: color-mix(in srgb, var(--home-panel) 56%, transparent); }
+html[data-color-mode='dark'] { color-scheme: dark; --wallpaper-scrim: rgb(12 15 20 / 57%); --wallpaper-panel: color-mix(in srgb, var(--home-panel) 55%, transparent); }
 html[data-color-mode] body { background: var(--home-bg); color: var(--home-ink); }
 
 .auth-page { background: var(--home-bg); }
@@ -60,7 +60,7 @@ html[data-color-mode] body { background: var(--home-bg); color: var(--home-ink);
   --home-good-surface: color-mix(in srgb, var(--home-success) 14%, var(--home-panel));
   --home-bad-surface: color-mix(in srgb, var(--home-danger) 14%, var(--home-panel));
 }
-.cm-app-shell[data-app-theme] :is(.cm-day-view-toggle, .cm-timeline-card, .cm-timeline-card-photo) { background: var(--home-panel); border-color: var(--home-line); }
+.cm-app-shell[data-app-theme] :is(.cm-day-view-toggle, .cm-timeline-card, .cm-timeline-card-photo) { background: var(--home-page-panel); border-color: var(--home-line); }
 .cm-app-shell[data-app-theme] :is(.cm-day-view-empty, .cm-timeline-card-time, .cm-timeline-note) { color: var(--home-muted); }
 .cm-app-shell[data-app-theme] :is(.cm-timeline-card-content, .cm-timeline-card-time strong) { color: var(--home-ink); }
 

@@ -1,0 +1,76 @@
+.cm-bottom-dock {
+  --cm-dock-frog-width: 54px;
+  --cm-frog-mouth-offset: calc(var(--cm-dock-frog-width) / 2);
+  grid-template-columns: var(--cm-dock-frog-width) minmax(0, 1fr);
+}
+
+.cm-dock-tabs {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--cm-dock-count), minmax(0, 1fr));
+}
+
+.cm-dock-frog {
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.cm-dock-frog-sprite {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 2px #132c2380);
+}
+
+.cm-dock-tongue {
+  position: absolute;
+  z-index: 2;
+  left: calc(-1 * var(--cm-frog-mouth-offset));
+  bottom: 9px;
+  width: calc(var(--cm-frog-mouth-offset) + 100% * (var(--cm-frog-target) + .5) / var(--cm-dock-count));
+  height: 19px;
+  transform-origin: left top;
+  pointer-events: none;
+  animation: cmDockTongueReach 480ms var(--cm-motion-ease) both;
+}
+
+.cm-dock-tongue::before {
+  position: absolute;
+  inset: 0 auto 0 -2px;
+  width: calc(var(--cm-frog-mouth-offset) + 4px);
+  border: solid #ee789a;
+  border-width: 0 0 4px 4px;
+  border-bottom-left-radius: 100%;
+  content: '';
+}
+
+.cm-dock-tongue-tip {
+  position: absolute;
+  inset: auto 0 0 calc(var(--cm-frog-mouth-offset) + 1px);
+  height: 4px;
+  border-radius: 0 99px 99px 0;
+  background: linear-gradient(90deg, #ee789a, #ff9db5 75%, #ffb2c5);
+  box-shadow: 0 1px 4px #602c4b55;
+}
+
+.cm-dock-tongue-tip::after {
+  position: absolute;
+  top: -1px;
+  right: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffb2c5;
+  content: '';
+}
+
+@keyframes cmDockTongueReach {
+  0%, 100% { opacity: 0; scale: 0; }
+  12%, 89% { opacity: 1; }
+  45%, 62% { scale: 1 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cm-dock-tongue { visibility: hidden; animation-duration: 1ms; }
+}

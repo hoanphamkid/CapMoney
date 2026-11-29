@@ -1,7 +1,6 @@
 import { MAX_WALLPAPER_DATA_LENGTH } from '../constants/appearance';
 
 export async function encodeWallpaper(file: File): Promise<string> {
-  if (file.size > 25 * 1024 * 1024) throw new Error('Vui lòng chọn ảnh nhỏ hơn hoặc bằng 25 MB.');
   const url = URL.createObjectURL(file);
   try {
     const image = new Image();

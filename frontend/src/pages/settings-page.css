@@ -1,5 +1,5 @@
 .cm-settings {
-  --settings-surface: var(--home-panel, #17181d);
+  --settings-surface: var(--home-page-panel, var(--home-panel, #17181d));
   --settings-tint: var(--home-tint, #30415a);
   --settings-line: var(--home-line, #485b76);
   --settings-ink: var(--home-ink, #f4f5f8);

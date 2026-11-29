@@ -1,6 +1,7 @@
 import { BarChart3, Check, LockKeyhole, Sparkles } from 'lucide-react';
 import type { PropsWithChildren } from 'react';
 import { BrandMark } from './BrandMark';
+import { WalkingPets } from './WalkingPets';
 
 export function AuthLayout({ children, mode }: PropsWithChildren<{ mode: 'login' | 'register' }>) {
   return <main className="auth-page" data-mode={mode}>
@@ -17,5 +18,6 @@ export function AuthLayout({ children, mode }: PropsWithChildren<{ mode: 'login'
       <div className="showcase-footer"><span><LockKeyhole size={14} /> Dữ liệu được bảo vệ</span><span>© 2026 CapMoney</span></div>
     </section>
     <section className="auth-panel"><div className="auth-panel-inner"><div className="mobile-brand"><BrandMark /></div>{children}<p className="auth-footnote"><Check size={13} /> Không dùng dữ liệu của bạn cho quảng cáo</p></div><div className="auth-panel-orbit" /></section>
+    <WalkingPets />
   </main>;
 }

@@ -3,6 +3,10 @@ import { expect, test, type Page } from './fixtures';
 const user = { id: 'owner', email: 'owner@example.test', name: 'Owner', role: 'user' };
 const transaction = { id: '507f1f77bcf86cd799439011', type: 'expense', amount: 10000, amountMinor: 1000000, note: 'Hóa đơn', categoryId: 'bills', walletId: '507f1f77bcf86cd799439012', dateKey: '2026-11-13', transactionTime: '00:50:00', source: 'manual', status: 'posted', imageUrl: null };
 
+type CameraTestWindow = Window & {
+  testCamera: { grant: () => void; requests: string[]; tracks: MediaStreamTrack[] };
+};
+
 async function fixture(page: Page, initiallyExpired = false) {
   let expired = initiallyExpired;
   let refreshes = 0;
@@ -81,6 +85,72 @@ test('does not refresh or loop when a login password is incorrect', async ({ pag
   expect(state.refreshes()).toBe(0);
 });
 
+test('starts the camera on first permission grant and restarts it after cancelling an album crop', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  await page.addInitScript(() => {
+    let grant!: () => void;
+    const permission = new Promise<void>(resolve => { grant = resolve; });
+    const camera = { grant, requests: [] as string[], tracks: [] as MediaStreamTrack[] };
+    (window as unknown as CameraTestWindow).testCamera = camera;
+
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      const video = constraints?.video as MediaTrackConstraints;
+      camera.requests.push((video.facingMode as ConstrainDOMStringParameters).ideal as string);
+      await permission;
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 48;
+      const context = canvas.getContext('2d')!;
+      const stream = canvas.captureStream(12);
+      const track = stream.getVideoTracks()[0];
+      camera.tracks.push(track);
+      function drawFrame() {
+        if (track.readyState === 'ended') return;
+        context.fillStyle = '#40a176';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        requestAnimationFrame(drawFrame);
+      }
+      drawFrame();
+      return stream;
+    };
+  });
+
+  await page.goto('/app/transactions');
+  await page.getByRole('button', { name: 'Ghi chi', exact: true }).click();
+  await expect(page.getByText('Đang mở camera…')).toBeVisible();
+  const cameraState = () => page.evaluate(() => {
+    const camera = (window as unknown as CameraTestWindow).testCamera;
+    return { requests: camera.requests, tracks: camera.tracks.map(track => track.readyState) };
+  });
+  await expect.poll(cameraState).toEqual({ requests: ['environment'], tracks: [] });
+  await page.evaluate(() => (window as unknown as CameraTestWindow).testCamera.grant());
+
+  const preview = page.locator('.cm-camera-video');
+  const isPlaying = () => preview.evaluate((video: HTMLVideoElement) => (
+    video.srcObject instanceof MediaStream && !video.paused && video.videoWidth === 64 && video.readyState >= 2
+  ));
+  await expect.poll(isPlaying).toBe(true);
+  await expect(page.locator('.cm-camera-fallback')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Đổi camera' }).click();
+  await expect.poll(cameraState).toEqual({ requests: ['environment', 'user'], tracks: ['ended', 'live'] });
+  await expect.poll(isPlaying).toBe(true);
+
+  const png = await page.evaluate(() => document.createElement('canvas').toDataURL('image/png').split(',')[1]);
+  await page.locator('.cm-camera-sheet input[type="file"]').setInputFiles({
+    name: 'album.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+  });
+  await expect(page.getByRole('button', { name: 'Hủy cắt ảnh' })).toBeVisible();
+  await expect.poll(cameraState).toEqual({ requests: ['environment', 'user'], tracks: ['ended', 'ended'] });
+  await page.getByRole('button', { name: 'Hủy cắt ảnh' }).click();
+  await expect.poll(isPlaying).toBe(true);
+  await expect(page.locator('.cm-camera-fallback')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Hủy', exact: true }).click();
+  await expect.poll(cameraState).toEqual({ requests: ['environment', 'user', 'user'], tracks: ['ended', 'ended', 'ended'] });
+});
+
 test('chooses an album photo, changes the wallet, and saves after session expiry on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const state = await fixture(page);
@@ -93,15 +163,52 @@ test('chooses an album photo, changes the wallet, and saves after session expiry
   await expect(page.getByLabel('Chụp ảnh mới')).toHaveAttribute('capture', 'environment');
   const data = await page.evaluate(() => {
     const canvas = document.createElement('canvas');
-    canvas.width = 40; canvas.height = 30;
+    canvas.width = 300;
+    canvas.height = 120;
     const context = canvas.getContext('2d')!;
-    context.fillStyle = '#e06d64'; context.fillRect(0, 0, 40, 30);
+    ['#cf3525', '#45ac51', '#3064c5'].forEach((color, index) => {
+      context.fillStyle = color;
+      context.fillRect(index * 100, 0, 100, 120);
+    });
     return canvas.toDataURL('image/png').split(',')[1];
   });
   await album.setInputFiles({ name: 'album-receipt.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') });
-  await expect(page.locator('.cm-crop-submit-btn')).toBeVisible();
+  const stage = page.locator('.cm-crop-stage');
+  const photo = page.getByAltText('Ảnh cần cắt');
+  await expect(page.getByRole('button', { name: 'Dùng ảnh này' })).toBeEnabled();
+  await expect(stage).toHaveCSS('overflow', 'hidden');
+  const frame = (await stage.boundingBox())!;
+  const cover = (await photo.boundingBox())!;
+  expect(cover.width).toBeGreaterThan(frame.width * 2);
+  expect(cover.x + cover.width / 2).toBeCloseTo(frame.x + frame.width / 2, 0);
+  expect(cover.y + cover.height / 2).toBeCloseTo(frame.y + frame.height / 2, 0);
+  await expect(page.getByRole('button', { name: 'Thu nhỏ' })).toBeDisabled();
+
+  await page.mouse.move(frame.x + 28, frame.y + 28);
+  await page.mouse.down();
+  await page.mouse.move(frame.x + frame.width - 8, frame.y + frame.height - 8, { steps: 6 });
+  await page.mouse.up();
+  const dragged = (await photo.boundingBox())!;
+  expect(dragged.x).toBeCloseTo(frame.x + 2, 0);
+  expect(dragged.y).toBeCloseTo(cover.y, 0);
+
+  await page.getByRole('button', { name: 'Vừa toàn ảnh' }).click();
+  const contained = (await photo.boundingBox())!;
+  expect(contained.width).toBeCloseTo(frame.width - 4, 0);
+  expect(contained.y + contained.height / 2).toBeCloseTo(frame.y + frame.height / 2, 0);
+  await expect(page.getByRole('button', { name: 'Phóng to' })).toBeDisabled();
+
   await page.getByRole('button', { name: 'Dùng ảnh này' }).click();
-  await expect(page.locator('.edit-thumb')).toBeVisible();
+  const saved = await page.locator('.edit-thumb').evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    return [0.16, 0.5, 0.84].map(x => Array.from(context.getImageData(canvas.width * x, canvas.height / 2, 1, 1).data).slice(0, 3));
+  });
+  expect(saved.map(pixel => pixel.indexOf(Math.max(...pixel)))).toEqual([0, 1, 2]);
   state.expire();
   await page.getByRole('button', { name: 'Lưu thay đổi' }).click();
   await expect(page.locator('.edit-transaction')).toHaveCount(0);

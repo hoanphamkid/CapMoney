@@ -1,5 +1,5 @@
 .money-page {
-  --money-surface: var(--home-panel);
+  --money-surface: var(--home-page-panel, var(--home-panel));
   --money-inset: var(--home-tint);
   --money-line: var(--home-line);
   --money-text: var(--home-ink);

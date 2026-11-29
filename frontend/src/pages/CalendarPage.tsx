@@ -28,6 +28,7 @@ import { ExpenseDetail } from '../components/ExpenseDetail';
 import { HomeThemePicker, SLEEPY_CAT_IMAGE } from '../components/HomeThemePicker';
 import { LookbackModal } from '../components/LookbackModal';
 import { SmartToolkitModal } from '../components/SmartToolkitModal';
+import { WalkingPets } from '../components/WalkingPets';
 import { AccountAvatar } from '../components/AccountAvatar';
 import { loadBudget, SpendingLimitModal, type BudgetConfig } from '../components/SpendingLimitModal';
 import { useAuth } from '../contexts/AuthContext';
@@ -515,6 +516,7 @@ export function CalendarPage() {
 
       {/* Main Monthly Calendar Card */}
       <section className="cm-calendar-board">
+        {!dayViewDate && <WalkingPets track="calendar" />}
         <div className="cm-month-nav-row">
           <button
             type="button"

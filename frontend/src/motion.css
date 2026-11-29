@@ -1,19 +1,40 @@
 /* Short, interaction-driven feedback for the everyday controls. */
-.cm-app-shell {
+.cm-app-shell, .auth-page {
   --cm-motion-ease: cubic-bezier(.2, .75, .25, 1);
   --cm-motion-spring: cubic-bezier(.22, 1.25, .4, 1);
 }
 
-.cm-bottom-dock {
-  grid-template-columns: repeat(var(--cm-dock-count), minmax(0, 1fr));
+@media (prefers-reduced-motion: no-preference) {
+  .cm-app-content > *, .cm-day-view-overlay {
+    animation: cmPageEnter 240ms var(--cm-motion-ease) backwards;
+  }
+
+  .cm-app-shell :is(.panel, .metric-card, .ledger-row, .wallet-card, .settings-card,
+    .cm-toolkit-launcher, .cm-summary-card, .cm-lookback-strip, .cm-budget-home-card,
+    .cm-calendar-board, .money-balance-panel, .money-wallet-card, .money-activity,
+    .loans-overview, .loans-journal, .cm-settings-identity, .cm-settings-group, .cm-settings-detail),
+  .cm-app-shell dialog[open], .auth-page :is(.auth-panel-inner, .showcase-copy, .showcase-visual) {
+    animation: cmCardRise 320ms var(--cm-motion-ease) backwards;
+  }
+
+  .cm-app-shell :is(.metric-card + .metric-card, .cm-summary-card + .cm-summary-card,
+    .cm-lookback-strip, .loans-journal, .money-activity, .cm-settings-group),
+  .auth-page .showcase-visual { animation-delay: 35ms; }
+
+  .cm-app-shell :is(.cm-calendar-board, .cm-settings-group + .cm-settings-group) { animation-delay: 65ms; }
+  .auth-page[data-mode='register'] .auth-panel-inner { animation-name: cmControlEnter; }
+}
+
+@keyframes cmPageEnter { from { opacity: .72; } }
+
+@keyframes cmCardRise {
+  from { opacity: .6; translate: 0 7px; }
 }
 
 .cm-dock-highlight {
   position: absolute;
-  top: 6px;
-  bottom: 6px;
-  left: 8px;
-  width: calc((100% - 16px) / var(--cm-dock-count));
+  inset: 0 auto 0 0;
+  width: calc(100% / var(--cm-dock-count));
   border: 1px solid rgba(114, 168, 238, .18);
   border-radius: 999px;
   background: linear-gradient(145deg, #2c3b50, #232730);
@@ -91,7 +112,6 @@
 .cm-camera-sheet, .cm-search-bar, .cm-calc-grid, .detail-delete-confirm {
   animation: cmControlEnter 220ms var(--cm-motion-ease) backwards;
 }
-.cm-app-shell .ledger-row { animation-fill-mode: backwards; }
 .cm-app-shell .ledger-row:nth-of-type(2) { animation-delay: 25ms; }
 .cm-app-shell .ledger-row:nth-of-type(3) { animation-delay: 50ms; }
 .cm-app-shell .ledger-row:nth-of-type(4) { animation-delay: 75ms; }
