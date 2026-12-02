@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
 import { existsSync } from 'node:fs';
 import request from 'supertest';
@@ -7,14 +7,16 @@ import { createApp } from '../app.js';
 import { env } from '../config/env.js';
 import { logger } from '../middleware/error.js';
 import { ProfileModel } from '../models/Profile.js';
+import { SessionModel } from '../models/Session.js';
 import { TransactionModel } from '../models/Transaction.js';
 import { UserModel } from '../models/User.js';
 import * as mailService from '../services/mailService.js';
+import { saveBufferImage } from '../services/storageService.js';
 import { signAccessToken } from '../utils/jwt.js';
 import { hashPassword } from '../utils/password.js';
 
 const app = createApp();
-let database: MongoMemoryServer;
+let database: MongoMemoryReplSet;
 let ownerCookie: string;
 let otherCookie: string;
 let ownerId: string;
@@ -23,7 +25,7 @@ let otherId: string;
 beforeAll(async () => {
   logger.level = 'silent';
   const systemBinary = [process.env.MONGOMS_SYSTEM_BINARY, 'C:/Program Files/MongoDB/Server/8.2/bin/mongod.exe', 'C:/Program Files/MongoDB/Server/8.0/bin/mongod.exe'].find(candidate => candidate && existsSync(candidate));
-  database = await MongoMemoryServer.create({ binary: { ...(systemBinary ? { systemBinary } : {}), checkMD5: false } });
+  database = await MongoMemoryReplSet.create({ binary: { ...(systemBinary ? { systemBinary } : {}), checkMD5: false }, replSet: { count: 1 } });
   await mongoose.connect(database.getUri('auth_tests'));
   await Promise.all([UserModel.init(), ProfileModel.init()]);
   const [owner, other] = await UserModel.create([
@@ -99,12 +101,15 @@ describe('admin expense access', () => {
       userId, dateKey, transactionDate: new Date(dateKey), idempotencyKey: `admin-test-${key}`, type: 'expense', amountMinor: 10_000,
       ...extra,
     });
-    await TransactionModel.insertMany([
+    const bill = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGkQAAAAASUVORK5CYII=', 'base64');
+    const { key: imageKey, mimetype: imageMimeType } = await saveBufferImage(bill, 'image/png', '.png');
+    const externalImageUrl = 'https://example.test/receipt.png';
+    const transactions = await TransactionModel.insertMany([
       ...Array.from({ length: 30 }, (_, index) => transaction(ownerId, '2026-08-30', String(index))),
-      transaction(ownerId, '2026-08-31', 'first', { note: 'Đầu kỳ', imageKey: 'private-image' }),
-      transaction(ownerId, '2026-09-01', 'second', { amountMinor: 1250, currency: 'USD' }),
+      transaction(ownerId, '2026-08-31', 'first', { note: 'Đầu kỳ', imageKey, imageMimeType, transactionTime: '18:00:00', source: 'webhook_mbbank' }),
+      transaction(ownerId, '2026-09-01', 'second', { amountMinor: 1250, currency: 'USD', externalImageUrl }),
       transaction(ownerId, '2026-09-01', 'planned', { amountMinor: 99_000, status: 'planned' }),
-      transaction(ownerId, '2026-09-01', 'income', { type: 'income' }),
+      transaction(ownerId, '2026-09-01', 'income', { type: 'income', imageKey, imageMimeType }),
       transaction(otherId, '2026-09-01', 'other-user'),
     ]);
 
@@ -118,8 +123,27 @@ describe('admin expense access', () => {
 
     const range = await client.get(expensePath).query({ from: '2026-08-31', to: '2026-09-01' });
     expect(range.body.total).toBe(3);
+    const emptyRange = await client.get(expensePath).query({ from: '2026-10-01' });
+    expect(emptyRange.body).toMatchObject({ total: 0, canDelete: false });
     expect(range.body.expenses.map((row: { dateKey: string }) => row.dateKey)).toEqual(['2026-09-01', '2026-09-01', '2026-08-31']);
-    expect(range.body.expenses.find((row: { note: string }) => row.note === 'Đầu kỳ')).not.toHaveProperty('imageKey');
+    const expenseWithBill = range.body.expenses.find((row: { note: string }) => row.note === 'Đầu kỳ');
+    expect(expenseWithBill).toMatchObject({ transactionTime: '18:00:00', source: 'webhook_mbbank' });
+    const imagePath = `${expensePath}/${expenseWithBill.id}/image`;
+    expect(expenseWithBill.receipt).toEqual({ path: imagePath.slice('/api'.length) });
+    expect(expenseWithBill).not.toHaveProperty('imageKey');
+    expect(range.body.expenses.map((row: { receipt: unknown }) => row.receipt)).toContainEqual({ url: externalImageUrl });
+    expect(range.body.expenses.map((row: { receipt: unknown }) => row.receipt)).toContain(null);
+
+    const image = await client.get(imagePath);
+    expect(image.status).toBe(200);
+    expect(image.headers['content-type']).toBe('image/png');
+    expect(image.headers['cache-control']).toBe('no-store');
+    expect(image.body).toEqual(bill);
+    expect((await request(app).get(imagePath)).status).toBe(401);
+    expect((await request(app).get(imagePath).set('Cookie', staleAdminCookie)).status).toBe(403);
+    expect((await client.get(imagePath.replace(ownerId, otherId))).status).toBe(404);
+    const income = transactions.find(row => row.type === 'income')!;
+    expect((await client.get(`${expensePath}/${income._id}/image`)).status).toBe(404);
     expect(range.body.summary).toEqual([
       { currency: 'USD', count: 1, spentMinor: 1250 },
       { currency: 'VND', count: 2, spentMinor: 10_000 },
@@ -128,6 +152,46 @@ describe('admin expense access', () => {
 
     await UserModel.updateOne({ _id: admin._id }, { $set: { role: 'user' } });
     expect((await client.get(expensePath)).status).toBe(403);
+    expect((await client.get(imagePath)).status).toBe(403);
+  });
+
+  it('deletes only regular accounts without receipts and revokes their sessions', async () => {
+    const password = 'test-delete-password';
+    const passwordHash = await hashPassword(password);
+    const [admin, target, attached] = await UserModel.create([
+      { email: 'delete-admin@example.test', name: 'Admin', role: 'admin', passwordHash },
+      { email: 'delete-target@example.test', name: 'Target', passwordHash },
+      { email: 'delete-attached@example.test', name: 'Attached', passwordHash },
+    ]);
+    const adminCookie = `capmoney_access=${signAccessToken({ sub: String(admin._id), role: 'admin' })}`;
+    const client = request(app);
+    const accountPath = (userId: unknown) => `/api/admin/users/${userId}`;
+    const adminGet = (path: string) => client.get(path).set('Cookie', adminCookie);
+    const adminDelete = (userId: unknown) => client.delete(accountPath(userId)).set('Cookie', adminCookie);
+    const userClient = request.agent(app);
+    const userCredentials = { email: target.email, password };
+    expect((await userClient.post('/api/auth/login').send(userCredentials)).status).toBe(200);
+    expect((await userClient.delete(accountPath(target._id))).status).toBe(403);
+    expect((await client.delete(accountPath(target._id))).status).toBe(401);
+    expect((await adminDelete(admin._id)).body.error.code).toBe('ADMIN_ACCOUNT');
+
+    const transaction = { amountMinor: 5000, dateKey: '2026-08-31', transactionDate: new Date('2026-08-31') };
+    await TransactionModel.create({ ...transaction, userId: target._id, type: 'expense' });
+    expect((await adminGet(`${accountPath(target._id)}/expenses`)).body).toMatchObject({ total: 1, canDelete: true });
+    expect((await adminGet(`${accountPath(attached._id)}/expenses`)).body.canDelete).toBe(true);
+    await TransactionModel.create({ ...transaction, userId: attached._id, type: 'income', externalImageUrl: 'https://example.test/receipt.jpg' });
+    expect((await adminDelete(attached._id)).body.error.code).toBe('ACCOUNT_HAS_RECEIPTS');
+    expect((await adminGet(`${accountPath(attached._id)}/expenses`)).body.canDelete).toBe(false);
+
+    expect((await adminDelete(target._id)).status).toBe(204);
+    expect((await adminDelete(target._id)).status).toBe(204);
+    expect((await adminGet(`${accountPath(target._id)}/expenses`)).status).toBe(404);
+    expect((await adminGet('/api/admin/users').query({ q: target.email })).body.total).toBe(0);
+    expect((await userClient.get('/api/auth/me')).status).toBe(401);
+    expect((await userClient.post('/api/auth/refresh')).status).toBe(401);
+    expect((await userClient.post('/api/auth/login').send(userCredentials)).body.error.code).toBe('ACCOUNT_DELETED');
+    expect(await SessionModel.countDocuments({ userId: target._id })).toBe(0);
+    expect(await TransactionModel.countDocuments({ userId: target._id })).toBe(1);
   });
 });
 

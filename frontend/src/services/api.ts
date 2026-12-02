@@ -284,6 +284,20 @@ export async function authenticatedRequest<T>(path: string, init: RequestInit = 
   }
 }
 
+export function adminReceiptUrl(path: string) {
+  return `${API_ROOT}${path}`;
+}
+
+export function fetchAdminReceipt(path: string, signal: AbortSignal): Promise<Blob> {
+  return withSessionRefresh(path, async () => {
+    const response = await fetch(adminReceiptUrl(path), { credentials: 'include', signal });
+    if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) {
+      throw new ApiError(response.status, 'IMAGE_UNAVAILABLE', 'Không tải được ảnh bill.');
+    }
+    return response.blob();
+  });
+}
+
 export function readLocalBackup(email: string) {
   const db = loadDb();
   // Keep device data discoverable after a server login/logout changes currentUserId.

@@ -1,20 +1,25 @@
-import { ArrowUpRight, BusFront, ChevronLeft, ChevronRight, HeartPulse, House, LogOut, ReceiptText, Search, ShieldCheck, ShoppingBag, Sparkles, UsersRound, Utensils, WalletCards } from 'lucide-react';
-import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowUpRight, BusFront, CalendarDays, Camera, ChevronLeft, ChevronRight, Clock, HeartPulse, House, Image, LogOut, Pencil, ReceiptText, Search, ShieldCheck, ShoppingBag, Sparkles, Tag, Trash2, UsersRound, Utensils, WalletCards, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AccountAvatar } from '../components/AccountAvatar';
 import { CATEGORY_LABELS, normalizeCategoryId } from '../constants/categories';
 import { useAuth } from '../contexts/AuthContext';
-import { ApiError, authenticatedRequest } from '../services/api';
+import { adminReceiptUrl, ApiError, authenticatedRequest, fetchAdminReceipt, type Transaction } from '../services/api';
 import './admin.css';
 
 type AdminUser = { id: string; name: string; email: string };
+type Receipt = { path: string } | { url: string };
 type Expense = {
   id: string; dateKey: string; transactionTime?: string; note: string; categoryId: string;
   currency: string; amountMinor: number; status: 'posted' | 'planned' | 'cancelled';
+  source?: Transaction['source'];
+  receipt: Receipt | null;
 };
+type ReceiptDetails = { expense: Expense; receipt: Receipt; category: string };
 type PageInfo = { total: number; pageSize: number };
 type UsersPage = PageInfo & { users: AdminUser[] };
 type ExpensesPage = PageInfo & {
   user: AdminUser;
+  canDelete: boolean;
   expenses: Expense[];
   summary: { currency: string; spentMinor: number }[];
 };
@@ -23,6 +28,13 @@ type RequestState<T> = { url: string; attempt: number } & ({ data: T; error?: ne
 
 const emptyRange: DateRange = { from: '', to: '' };
 const number = new Intl.NumberFormat('vi-VN');
+const receiptDate = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'long', timeZone: 'UTC' });
+const expenseStatuses = { posted: null, planned: 'Dự kiến', cancelled: 'Đã hủy' };
+const expenseSources = {
+  manual: { label: 'Ghi chép', icon: Pencil },
+  camera: { label: 'Ảnh chụp', icon: Camera },
+  webhook_mbbank: { label: 'MB Bank Auto', icon: Sparkles },
+};
 const categoryIcons = {
   food: Utensils, shopping: ShoppingBag, beauty: Sparkles, household: House,
   transport: BusFront, bills: ReceiptText, health: HeartPulse,
@@ -35,9 +47,10 @@ function money(amountMinor: number, currency = 'VND') {
     : `${number.format(amount)} ${currency}`;
 }
 
-function useAdminRequest<T>(url: string) {
+function useAdminRequest<T>(url: string, revision = 0) {
   const [state, setState] = useState<RequestState<T> | null>(null);
-  const [attempt, setAttempt] = useState(0);
+  const [retries, setRetries] = useState(0);
+  const attempt = retries + revision;
   useEffect(() => {
     const controller = new AbortController();
     void authenticatedRequest<T>(url, { signal: controller.signal })
@@ -53,7 +66,7 @@ function useAdminRequest<T>(url: string) {
   }, [url, attempt]);
 
   const current = state?.url === url && state.attempt === attempt ? state : null;
-  return { data: current?.data, error: current?.error, loading: !current, retry: () => setAttempt(value => value + 1) };
+  return { data: current?.data, error: current?.error, loading: !current, retry: () => setRetries(value => value + 1) };
 }
 
 export function AdminPage() {
@@ -62,13 +75,19 @@ export function AdminPage() {
   const [mobileView, setMobileView] = useState<'users' | 'expenses'>('users');
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState(false);
+  const [directoryRevision, setDirectoryRevision] = useState(0);
+  const [deletedName, setDeletedName] = useState('');
   const selectedId = selectedUser?.id;
 
   useEffect(() => {
-    if (!selectedId || !window.matchMedia('(max-width: 720px)').matches) return;
+    if (!selectedId && deletedName) {
+      document.getElementById('cm-admin-users')?.focus();
+      return;
+    }
+    if (!selectedId || !window.matchMedia('(max-width: 880px)').matches) return;
     const heading = mobileView === 'users' ? 'cm-admin-users' : 'cm-admin-expense-title';
     document.getElementById(heading)?.focus();
-  }, [mobileView, selectedId]);
+  }, [mobileView, selectedId, deletedName]);
 
   const signOut = async () => {
     setSigningOut(true);
@@ -92,14 +111,21 @@ export function AdminPage() {
       </header>
 
       {signOutError && <p className="cm-admin-error" role="alert">Đăng xuất chưa thành công. Vui lòng thử lại.</p>}
+      {deletedName && <p className="cm-admin-delete-notice" role="status">Đã xóa tài khoản {deletedName}.</p>}
       <div className="cm-admin-workspace" data-mobile-view={mobileView}>
         <UserDirectory
           selectedId={selectedId}
-          onSelect={user => { setSelectedUser(user); setMobileView('expenses'); }}
+          revision={directoryRevision}
+          onSelect={user => { setSelectedUser(user); setMobileView('expenses'); setDeletedName(''); }}
           onReturn={() => setMobileView('expenses')}
         />
         {selectedUser ? (
-          <UserExpenses key={selectedUser.id} user={selectedUser} onChooseUser={() => setMobileView('users')} />
+          <UserExpenses key={selectedUser.id} user={selectedUser} onChooseUser={() => setMobileView('users')} onDeleted={user => {
+            setSelectedUser(null);
+            setMobileView('users');
+            setDirectoryRevision(value => value + 1);
+            setDeletedName(user.name);
+          }} />
         ) : (
           <section className="cm-admin-panel cm-admin-placeholder" aria-label="Chi tiêu người dùng">
             <div className="cm-admin-placeholder-art" aria-hidden="true"><UsersRound size={33} /><ReceiptText size={23} /></div>
@@ -111,15 +137,16 @@ export function AdminPage() {
   );
 }
 
-function UserDirectory({ selectedId, onSelect, onReturn }: { selectedId?: string; onSelect: (user: AdminUser) => void; onReturn: () => void }) {
+function UserDirectory({ selectedId, revision, onSelect, onReturn }: { selectedId?: string; revision: number; onSelect: (user: AdminUser) => void; onReturn: () => void }) {
   const [input, setInput] = useState('');
-  const [filter, setFilter] = useState({ query: '', page: 1 });
-  const query = new URLSearchParams({ page: String(filter.page), q: filter.query });
-  const { data, error, loading, retry } = useAdminRequest<UsersPage>(`/admin/users?${query}`);
+  const [filter, setFilter] = useState({ query: '', page: 1, revision });
+  const page = filter.revision === revision ? filter.page : 1;
+  const query = new URLSearchParams({ page: String(page), q: filter.query });
+  const { data, error, loading, retry } = useAdminRequest<UsersPage>(`/admin/users?${query}`, revision);
 
   const search = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setFilter({ query: input.trim(), page: 1 });
+    setFilter({ query: input.trim(), page: 1, revision });
   };
 
   return (
@@ -150,17 +177,18 @@ function UserDirectory({ selectedId, onSelect, onReturn }: { selectedId?: string
               ))}
             </ul>
           ) : <p className="cm-admin-message">Không tìm thấy người dùng.</p>}
-          <Pagination page={filter.page} info={data} onChange={page => setFilter(current => ({ ...current, page }))} />
+          <Pagination page={page} info={data} onChange={nextPage => setFilter(current => ({ ...current, page: nextPage, revision }))} />
         </>
       )}
     </section>
   );
 }
 
-function UserExpenses({ user, onChooseUser }: { user: AdminUser; onChooseUser: () => void }) {
+function UserExpenses({ user, onChooseUser, onDeleted }: { user: AdminUser; onChooseUser: () => void; onDeleted: (user: AdminUser) => void }) {
   const [draft, setDraft] = useState<DateRange>(emptyRange);
   const [filter, setFilter] = useState({ ...emptyRange, page: 1 });
   const [dateError, setDateError] = useState('');
+  const [userToDelete, setUserToDelete] = useState<AdminUser | null>(null);
   const params = new URLSearchParams({ page: String(filter.page) });
   if (filter.from) params.set('from', filter.from);
   if (filter.to) params.set('to', filter.to);
@@ -193,6 +221,14 @@ function UserExpenses({ user, onChooseUser }: { user: AdminUser; onChooseUser: (
           <UsersRound size={15} aria-hidden="true" /> Đổi người dùng
         </button>
       </header>
+      {data?.canDelete && (
+        <div className="cm-admin-account-actions">
+          <button type="button" className="cm-admin-button cm-admin-delete-button" aria-haspopup="dialog" onClick={event => {
+            event.currentTarget.focus({ preventScroll: true });
+            setUserToDelete(data.user);
+          }}><Trash2 size={16} aria-hidden="true" /> Xóa tài khoản</button>
+        </div>
+      )}
       {data && (
         <dl className="cm-admin-summary">
           <div className="cm-admin-summary-spend">
@@ -230,40 +266,240 @@ function UserExpenses({ user, onChooseUser }: { user: AdminUser; onChooseUser: (
           <Pagination page={filter.page} info={data} onChange={page => setFilter(current => ({ ...current, page }))} />
         </>
       )}
+      {userToDelete && <DeleteAccountDialog user={userToDelete} onClose={refresh => {
+        setUserToDelete(null);
+        if (refresh) retry();
+      }} onDeleted={onDeleted} />}
     </section>
   );
 }
 
-function ExpenseTable({ expenses }: { expenses: Expense[] }) {
+function DeleteAccountDialog({ user, onClose, onDeleted }: {
+  user: AdminUser; onClose: (refresh: boolean) => void; onDeleted: (user: AdminUser) => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const hasReceipts = error?.code === 'ACCOUNT_HAS_RECEIPTS';
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+
+  function close() {
+    if (deleting) return;
+    dialogRef.current?.close();
+    onClose(hasReceipts);
+  }
+
+  async function remove() {
+    setDeleting(true);
+    setError(null);
+    try {
+      await authenticatedRequest(`/admin/users/${encodeURIComponent(user.id)}`, { method: 'DELETE' });
+      dialogRef.current?.close();
+      onDeleted(user);
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause : new ApiError(500, 'DELETE_FAILED', 'Không xóa được tài khoản. Vui lòng thử lại.'));
+      setDeleting(false);
+    }
+  }
+
   return (
-    <table className="cm-admin-table">
-      <caption className="cm-admin-table-caption"><span><ReceiptText size={18} aria-hidden="true" /> Lịch sử chi tiêu</span></caption>
-      <thead><tr><th scope="col">Khoản chi</th><th scope="col">Ngày</th><th scope="col">Số tiền</th></tr></thead>
-      <tbody>
-        {expenses.map(expense => {
-          const categoryId = normalizeCategoryId(expense.categoryId);
-          const category = Object.hasOwn(CATEGORY_LABELS, categoryId) ? CATEGORY_LABELS[categoryId] : 'Khác';
-          const CategoryIcon = Object.hasOwn(categoryIcons, categoryId) ? categoryIcons[categoryId as keyof typeof categoryIcons] : ArrowUpRight;
-          const status = expense.status === 'planned' ? 'Dự kiến' : expense.status === 'cancelled' ? 'Đã hủy' : null;
-          return (
-            <tr key={expense.id}>
-              <td>
-                <div className="cm-admin-expense-copy">
-                  <span className="cm-admin-category-icon" aria-hidden="true"><CategoryIcon size={17} /></span>
-                  <div>
-                    <strong>{expense.note || category}</strong>
-                    {expense.note && <small>{category}</small>}
-                    {status && <span className="cm-admin-expense-status" data-expense-status={expense.status}>{status}</span>}
+    <dialog ref={dialogRef} className="cm-admin-dialog cm-admin-delete-dialog" role="alertdialog"
+      aria-labelledby="cm-admin-delete-title" aria-describedby="cm-admin-delete-description"
+      onCancel={event => { event.preventDefault(); close(); }}>
+      <h2 id="cm-admin-delete-title">Xóa tài khoản?</h2>
+      <p className="cm-admin-delete-account"><strong>{user.name}</strong><span>{user.email}</span></p>
+      <p id="cm-admin-delete-description">Tài khoản sẽ bị gỡ khỏi danh sách và mất quyền đăng nhập. Dữ liệu tài chính được giữ lại.</p>
+      {error && <p className="cm-admin-error" role="alert">{error.message}</p>}
+      <div className="cm-admin-delete-actions">
+        <button type="button" className="cm-admin-button" onClick={close} disabled={deleting}>{hasReceipts ? 'Đóng' : 'Hủy'}</button>
+        {!hasReceipts && <button type="button" className="cm-admin-button cm-admin-delete-button" onClick={() => void remove()} disabled={deleting}>
+          {deleting ? 'Đang xóa…' : 'Xác nhận xóa'}
+        </button>}
+      </div>
+    </dialog>
+  );
+}
+
+function ExpenseTable({ expenses }: { expenses: Expense[] }) {
+  const [selectedReceipt, setSelectedReceipt] = useState<ReceiptDetails | null>(null);
+  return (
+    <>
+      <table className="cm-admin-table" role="table" aria-labelledby="cm-admin-history-title">
+        <caption id="cm-admin-history-title" className="cm-admin-table-caption"><span><ReceiptText size={18} aria-hidden="true" /> Lịch sử chi tiêu</span></caption>
+        <thead role="rowgroup">
+          <tr role="row">
+            <th scope="col" role="columnheader">Khoản chi</th>
+            <th scope="col" role="columnheader" className="cm-admin-expense-date">Ngày</th>
+            <th scope="col" role="columnheader" className="cm-admin-expense-amount">Số tiền</th>
+            <th scope="col" role="columnheader" className="cm-admin-expense-receipt">Ảnh bill</th>
+          </tr>
+        </thead>
+        <tbody role="rowgroup">
+          {expenses.map(expense => {
+            const categoryId = normalizeCategoryId(expense.categoryId);
+            const category = Object.hasOwn(CATEGORY_LABELS, categoryId) ? CATEGORY_LABELS[categoryId] : 'Khác';
+            const CategoryIcon = Object.hasOwn(categoryIcons, categoryId) ? categoryIcons[categoryId as keyof typeof categoryIcons] : ArrowUpRight;
+            const status = expenseStatuses[expense.status];
+            const label = expense.note || category;
+            const receipt = expense.receipt;
+            return (
+              <tr key={expense.id} role="row">
+                <td role="cell">
+                  <div className="cm-admin-expense-copy">
+                    <span className="cm-admin-category-icon" aria-hidden="true"><CategoryIcon size={17} /></span>
+                    <div>
+                      <strong>{label}</strong>
+                      {expense.note && <small>{category}</small>}
+                      {status && <span className="cm-admin-expense-status" data-expense-status={expense.status}>{status}</span>}
+                    </div>
                   </div>
-                </div>
-              </td>
-              <td><time dateTime={expense.dateKey}>{expense.dateKey.split('-').reverse().join('/')}</time>{expense.transactionTime && <small>{expense.transactionTime.slice(0, 5)}</small>}</td>
-              <td>{money(expense.amountMinor, expense.currency)}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+                </td>
+                <td className="cm-admin-expense-date" role="cell">
+                  <time dateTime={expense.dateKey}>{expense.dateKey.split('-').reverse().join('/')}</time>
+                  {expense.transactionTime && <small>{expense.transactionTime.slice(0, 5)}</small>}
+                </td>
+                <td className="cm-admin-expense-amount" role="cell">{money(expense.amountMinor, expense.currency)}</td>
+                <td className="cm-admin-expense-receipt" role="cell">
+                  {receipt && (
+                    <button type="button" className="cm-admin-button cm-admin-receipt-button" aria-label={`Xem bill của ${label}`} aria-haspopup="dialog"
+                      onClick={event => {
+                        event.currentTarget.focus({ preventScroll: true });
+                        setSelectedReceipt({ expense, receipt, category });
+                      }}>
+                      <ReceiptThumbnail src={'url' in receipt ? receipt.url : adminReceiptUrl(receipt.path)} />
+                      Xem bill
+                    </button>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {selectedReceipt && <ExpenseReceiptDialog {...selectedReceipt} onClose={() => setSelectedReceipt(null)} />}
+    </>
+  );
+}
+
+function ReceiptThumbnail({ src }: { src: string }) {
+  return (
+    <span className="cm-admin-receipt-thumbnail" aria-hidden="true">
+      <Image size={19} />
+      <img key={src} src={src} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
+        onLoad={event => { event.currentTarget.dataset.loaded = ''; }} />
+    </span>
+  );
+}
+
+function ExpenseReceiptDialog({ expense, receipt, category, onClose }: ReceiptDetails & { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const imageRef = useRef<HTMLDivElement>(null);
+  const [source, setSource] = useState<string>();
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [attempt, setAttempt] = useState(0);
+  const [zoomed, setZoomed] = useState(false);
+  const imageUrl = 'url' in receipt ? receipt.url : source;
+  const { label: sourceLabel, icon: SourceIcon } = expenseSources[expense.source ?? 'manual'] ?? expenseSources.manual;
+  const expenseStatus = expenseStatuses[expense.status];
+  const date = new Date(`${expense.dateKey}T00:00:00Z`);
+  const dateLabel = Number.isNaN(date.getTime()) ? expense.dateKey : receiptDate.format(date);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+
+  useEffect(() => {
+    if (!('path' in receipt)) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    void fetchAdminReceipt(receipt.path, controller.signal).then(blob => {
+      if (controller.signal.aborted) return;
+      objectUrl = URL.createObjectURL(blob);
+      setSource(objectUrl);
+    }).catch(() => {
+      if (!controller.signal.aborted) setStatus('error');
+    });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [receipt, attempt]);
+
+  function retry() {
+    setSource(undefined);
+    setStatus('loading');
+    setAttempt(value => value + 1);
+  }
+
+  function close() {
+    dialogRef.current?.close();
+    onClose();
+  }
+
+  return (
+    <dialog ref={dialogRef} className="cm-admin-dialog cm-admin-receipt-dialog" aria-label="Ảnh bill"
+      onCancel={event => { event.preventDefault(); close(); }}>
+      <header className="cm-admin-receipt-head">
+        <span className="cm-admin-receipt-chip cm-admin-receipt-source"><SourceIcon size={14} aria-hidden="true" /> {sourceLabel}</span>
+        {expense.transactionTime && (
+          <span className="cm-admin-receipt-chip"><Clock size={14} aria-hidden="true" /> {expense.transactionTime}</span>
+        )}
+        <button className="cm-admin-button cm-admin-receipt-close" type="button" aria-label="Đóng ảnh bill" onClick={close}><X size={20} aria-hidden="true" /></button>
+      </header>
+      <div className="cm-admin-receipt-body">
+        <div className="cm-admin-receipt-stage">
+          {status === 'loading' && <p className="cm-admin-receipt-message" role="status">Đang tải ảnh bill…</p>}
+          {status === 'error' ? (
+            <div className="cm-admin-receipt-message">
+              <p className="cm-admin-error" role="alert">Không tải được ảnh bill.</p>
+              <button className="cm-admin-button" type="button" onClick={retry}>Thử lại</button>
+            </div>
+          ) : imageUrl && (
+            <div ref={imageRef} className="cm-admin-receipt-image" data-zoomed={zoomed} hidden={status === 'loading'}
+              role="region" aria-label="Nội dung ảnh bill" tabIndex={0}>
+              <img key={attempt} src={imageUrl} alt={`Ảnh bill của ${expense.note || category}`} referrerPolicy="no-referrer"
+                onLoad={() => setStatus('ready')} onError={() => setStatus('error')} />
+            </div>
+          )}
+        </div>
+        <div className="cm-admin-receipt-details">
+          <div className="cm-admin-receipt-detail-head">
+            <div className="cm-admin-receipt-tags">
+              <span className="cm-admin-receipt-kind"><ArrowUpRight size={14} aria-hidden="true" /> Chi tiêu</span>
+              {expenseStatus && <span className="cm-admin-expense-status" data-expense-status={expense.status}>{expenseStatus}</span>}
+            </div>
+            {status === 'ready' && (
+              <button className="cm-admin-button" type="button" onClick={() => {
+                if (zoomed) imageRef.current?.scrollTo(0, 0);
+                setZoomed(value => !value);
+              }}>
+                {zoomed ? <ZoomOut size={17} aria-hidden="true" /> : <ZoomIn size={17} aria-hidden="true" />}
+                {zoomed ? 'Thu nhỏ' : 'Phóng to'}
+              </button>
+            )}
+          </div>
+          <h2 className="cm-admin-receipt-amount">{money(expense.amountMinor, expense.currency)}</h2>
+          {expense.note && <p className="cm-admin-receipt-note">{expense.note}</p>}
+          <dl className="cm-admin-receipt-meta">
+            <div>
+              <dt><CalendarDays size={16} aria-hidden="true" /> Ngày</dt>
+              <dd><time dateTime={expense.dateKey}>{dateLabel}</time></dd>
+            </div>
+            <div>
+              <dt><Tag size={16} aria-hidden="true" /> Danh mục</dt>
+              <dd>{category}</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </dialog>
   );
 }
 

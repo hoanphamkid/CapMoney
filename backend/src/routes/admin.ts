@@ -1,8 +1,9 @@
 import { Router } from 'express';
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/error.js';
+import { SessionModel } from '../models/Session.js';
 import { TransactionModel } from '../models/Transaction.js';
 import { UserModel } from '../models/User.js';
 import { readPrivateImage } from '../services/storageService.js';
@@ -17,6 +18,8 @@ const expenseSearch = z.object({
 const objectId = z.string().regex(/^[a-f\d]{24}$/i);
 const userPageSize = 20;
 const expensePageSize = 30;
+const visibleAccounts = { status: { $ne: 'deleted' } };
+const withReceipt = { $or: [{ imageKey: { $gt: '' } }, { externalImageUrl: /^https?:\/\//i }] };
 
 type UserIdentity = { _id: Types.ObjectId; name: string; email: string };
 type ExpenseSummary = { currency: string; count: number; spentMinor: number };
@@ -32,7 +35,7 @@ adminRouter.use(requireAuth, requireAdmin);
 adminRouter.get('/users', async (request, response) => {
   const { q, page } = userSearch.parse(request.query);
   const literal = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-  const filter = q ? { $or: [{ name: literal }, { email: literal }] } : {};
+  const filter = { ...visibleAccounts, ...(q && { $or: [{ name: literal }, { email: literal }] }) };
   const [users, total] = await Promise.all([
     UserModel.find(filter).select('name email').sort({ name: 1, _id: 1 })
       .skip((page - 1) * userPageSize).limit(userPageSize).lean(),
@@ -44,7 +47,7 @@ adminRouter.get('/users', async (request, response) => {
 adminRouter.get('/users/:userId/expenses', async (request, response) => {
   const userId = new Types.ObjectId(objectId.parse(request.params.userId));
   const { from, to, page } = expenseSearch.parse(request.query);
-  const user = await UserModel.findById(userId).select('name email').lean();
+  const user = await UserModel.findOne({ _id: userId, ...visibleAccounts }).select('name email role').lean();
   if (!user) throw new AppError(404, 'Không tìm thấy người dùng', 'USER_NOT_FOUND');
 
   const filter = {
@@ -52,8 +55,8 @@ adminRouter.get('/users/:userId/expenses', async (request, response) => {
     type: 'expense',
     ...((from || to) && { dateKey: { ...(from && { $gte: from }), ...(to && { $lte: to }) } }),
   };
-  const [rows, summary] = await Promise.all([
-    TransactionModel.find(filter).select('dateKey transactionTime note categoryId amountMinor currency status imageKey externalImageUrl')
+  const [rows, summary, hasReceipt] = await Promise.all([
+    TransactionModel.find(filter).select('dateKey transactionTime note categoryId amountMinor currency status source imageKey externalImageUrl')
       .sort({ dateKey: -1, transactionTime: -1, _id: -1 }).skip((page - 1) * expensePageSize).limit(expensePageSize).lean(),
     TransactionModel.aggregate<ExpenseSummary>([
       { $match: filter },
@@ -65,12 +68,14 @@ adminRouter.get('/users/:userId/expenses', async (request, response) => {
       { $sort: { _id: 1 } },
       { $project: { _id: 0, currency: '$_id', count: 1, spentMinor: 1 } },
     ]),
+    user.role !== 'admin' && TransactionModel.exists({ userId, ...withReceipt }),
   ]);
   response.json({
     user: publicIdentity(user),
-    expenses: rows.map(({ _id, dateKey, transactionTime, note, categoryId, amountMinor, currency, status, imageKey, externalImageUrl }) => ({
+    canDelete: user.role !== 'admin' && !hasReceipt,
+    expenses: rows.map(({ _id, dateKey, transactionTime, note, categoryId, amountMinor, currency, status, source, imageKey, externalImageUrl }) => ({
       id: String(_id), dateKey, transactionTime, note: note ?? '', categoryId: categoryId ?? 'other',
-      amountMinor, currency: currency ?? 'VND', status: status ?? 'posted',
+      amountMinor, currency: currency ?? 'VND', status: status ?? 'posted', source: source ?? 'manual',
       receipt: imageKey ? { path: `/admin/users/${userId}/expenses/${_id}/image` }
         : externalImageUrl && /^https?:\/\//i.test(externalImageUrl) ? { url: externalImageUrl } : null,
     })),
@@ -78,6 +83,22 @@ adminRouter.get('/users/:userId/expenses', async (request, response) => {
     total: summary.reduce((total, entry) => total + entry.count, 0),
     pageSize: expensePageSize,
   });
+});
+
+adminRouter.delete('/users/:userId', async (request, response) => {
+  const userId = objectId.parse(request.params.userId);
+  await mongoose.connection.transaction(async session => {
+    const user = await UserModel.findById(userId).select('role status').session(session).lean();
+    if (!user) throw new AppError(404, 'Không tìm thấy người dùng', 'USER_NOT_FOUND');
+    if (user.role === 'admin') throw new AppError(403, 'Không thể xóa tài khoản quản trị viên.', 'ADMIN_ACCOUNT');
+    if (user.status === 'deleted') return;
+    if (await TransactionModel.exists({ userId, ...withReceipt }).session(session)) {
+      throw new AppError(409, 'Tài khoản đã có ảnh bill.', 'ACCOUNT_HAS_RECEIPTS');
+    }
+    await UserModel.updateOne({ _id: userId }, { $set: { status: 'deleted' } }, { session });
+    await SessionModel.deleteMany({ userId }, { session });
+  });
+  response.status(204).send();
 });
 
 adminRouter.get('/users/:userId/expenses/:expenseId/image', async (request, response) => {

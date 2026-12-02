@@ -307,10 +307,25 @@
 .cm-admin-table th:last-child { border-radius: 0 8px 8px 0; }
 .cm-admin-table td { padding: 9px 7px; vertical-align: middle; font-size: .8125rem; overflow-wrap: anywhere; }
 .cm-admin-table tr + tr td { border-top: 1px solid var(--admin-line); }
-.cm-admin-table :is(th, td):nth-child(2) { width: 24%; }
-.cm-admin-table :is(th, td):last-child { width: 24%; text-align: right; }
-.cm-admin-table td:last-child { color: var(--admin-alert); font-weight: 700; font-variant-numeric: tabular-nums; }
-.cm-admin-table time { font-variant-numeric: tabular-nums; }
+.cm-admin-expense-date { width: 21%; }
+.cm-admin-expense-amount { width: 23%; text-align: right; }
+.cm-admin-table td.cm-admin-expense-amount { color: var(--admin-alert); font-weight: 700; font-variant-numeric: tabular-nums; }
+.cm-admin-expense-receipt { width: 9rem; text-align: right; }
+.cm-admin-table time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cm-admin-receipt-button { min-height: 44px; padding: 3px 7px; color: var(--admin-accent); background: var(--admin-quiet); white-space: nowrap; }
+.cm-admin-receipt-thumbnail {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--admin-surface);
+}
+.cm-admin-receipt-thumbnail img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top; visibility: hidden; }
+.cm-admin-receipt-thumbnail img[data-loaded] { visibility: visible; }
 .cm-admin-expense-copy { display: flex; align-items: start; gap: 8px; }
 .cm-admin-expense-copy > div { min-width: 0; }
 .cm-admin-category-icon { display: grid; flex: 0 0 32px; height: 32px; place-items: center; border-radius: 9px; color: var(--admin-accent); background: var(--admin-quiet); }
@@ -333,14 +348,136 @@
 .cm-admin-request-error p { margin: 0; }
 .cm-admin-pagination { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 12px; color: var(--admin-muted); font-size: .75rem; }
 
-@media (max-width: 720px) {
+.cm-admin-account-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+.cm-admin-delete-button, .cm-admin-delete-button:not(:disabled):hover { color: var(--admin-on-peach); background: var(--admin-peach); }
+.cm-admin-delete-button:not(:disabled):hover { border-color: var(--admin-alert); }
+.cm-admin-delete-notice { margin: 12px 0 0; padding: 11px 14px; border-radius: 11px; color: var(--admin-on-mint); background: var(--admin-mint); font-size: .875rem; }
+
+.cm-admin-dialog {
+  position: fixed;
+  inset: 0;
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--admin-line);
+  border-radius: 19px;
+  color: var(--admin-ink);
+  background: var(--admin-surface);
+}
+.cm-admin-dialog::backdrop { background: #100b1ace; }
+.cm-admin-delete-dialog { width: min(26rem, calc(100% - 24px)); padding: 20px; overflow: auto; }
+.cm-admin-delete-dialog h2 { margin: 0; font-size: 1.125rem; }
+.cm-admin-delete-dialog p { margin: 12px 0 0; font-size: .875rem; line-height: 1.55; overflow-wrap: anywhere; }
+.cm-admin-delete-account { padding: 10px; border-radius: 9px; background: var(--admin-quiet); }
+.cm-admin-delete-account span { display: block; color: var(--admin-muted); }
+.cm-admin-delete-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+
+.cm-admin-receipt-dialog { width: min(31rem, calc(100% - 32px)); }
+.cm-admin-receipt-dialog[open] { display: flex; flex-direction: column; }
+.cm-admin-receipt-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.cm-admin-receipt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--admin-line);
+  border-radius: 999px;
+  color: var(--admin-muted);
+  background: var(--admin-quiet);
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.cm-admin-receipt-chip svg { flex: none; }
+.cm-admin-receipt-source { margin-right: auto; color: var(--admin-accent); }
+.cm-admin-receipt-close { flex: none; width: 44px; min-height: 44px; padding: 0; border-radius: 50%; }
+.cm-admin-receipt-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.cm-admin-receipt-stage { overflow: hidden; border-radius: 14px; background: var(--admin-quiet); }
+.cm-admin-receipt-message { margin: auto 0; padding: 32px 16px; text-align: center; }
+.cm-admin-receipt-message p { margin: 0 0 12px; }
+.cm-admin-receipt-image { max-height: min(45dvh, 24rem); overflow: auto; scrollbar-width: thin; }
+.cm-admin-receipt-image:focus-visible { outline: 2px solid var(--admin-accent); outline-offset: -2px; }
+.cm-admin-receipt-image img { display: block; width: 100%; height: auto; }
+.cm-admin-receipt-image[data-zoomed='true'] img { width: 200%; max-width: none; }
+.cm-admin-receipt-details { padding: 14px clamp(14px, 4vw, 22px) 20px; }
+.cm-admin-receipt-detail-head, .cm-admin-receipt-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cm-admin-receipt-detail-head { justify-content: space-between; }
+.cm-admin-receipt-detail-head .cm-admin-button { min-height: 44px; color: var(--admin-accent); }
+.cm-admin-receipt-tags .cm-admin-expense-status { margin: 0; font-size: .8125rem; }
+.cm-admin-receipt-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  color: var(--admin-on-peach);
+  background: var(--admin-peach);
+  font-size: .8125rem;
+  font-weight: 600;
+}
+.cm-admin-receipt-amount { margin: 6px 0 0; font-size: clamp(1.55rem, 5vw, 2rem); letter-spacing: -.03em; overflow-wrap: anywhere; }
+.cm-admin-receipt-note { margin: 5px 0 0; color: var(--admin-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cm-admin-receipt-meta { display: grid; gap: 10px; margin: 16px 0 0; padding-top: 14px; border-top: 1px solid var(--admin-line); font-size: .875rem; }
+.cm-admin-receipt-meta > div { display: grid; grid-template-columns: 6.25rem minmax(0, 1fr); align-items: start; gap: 6px; }
+.cm-admin-receipt-meta dt { display: flex; align-items: center; gap: 7px; color: var(--admin-muted); }
+.cm-admin-receipt-meta svg { flex: none; color: var(--admin-accent); }
+.cm-admin-receipt-meta dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+
+@media (max-width: 880px) {
   .cm-admin-workspace { grid-template-columns: minmax(0, 1fr); }
   .cm-admin-workspace[data-mobile-view='users'] :is(.cm-admin-expenses, .cm-admin-placeholder),
   .cm-admin-workspace[data-mobile-view='expenses'] .cm-admin-directory { display: none; }
   .cm-admin-mobile-action { display: inline-flex; color: var(--admin-accent); }
-  .cm-admin-users { max-height: 330px; }
+  .cm-admin-button, .cm-admin input { min-width: 44px; min-height: 44px; }
+  .cm-admin input { font-size: 1rem; }
+  .cm-admin-users { max-height: none; overflow: visible; }
+  .cm-admin-users strong, .cm-admin-expense-copy strong { font-size: .9375rem; }
+  .cm-admin-users small, .cm-admin-table small { font-size: .8125rem; }
   .cm-admin-date-filter label { max-width: none; }
   .cm-admin-hero h1 { max-width: 76%; }
+
+  .cm-admin-table, .cm-admin-table-caption { display: block; }
+  .cm-admin-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .cm-admin-table tbody { display: grid; gap: 8px; }
+  .cm-admin-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(7.5rem, 42%);
+    grid-template-areas: 'expense amount' 'date receipt';
+    align-items: center;
+    gap: 6px 8px;
+    padding: 9px;
+    border: 1px solid var(--admin-line);
+    border-radius: 11px;
+  }
+  .cm-admin-table tbody tr td { width: auto; min-width: 0; padding: 0; border: 0; }
+  .cm-admin-table tbody td:first-child { grid-area: expense; }
+  .cm-admin-table td.cm-admin-expense-date { grid-area: date; color: var(--admin-muted); }
+  .cm-admin-expense-date small { display: inline; margin: 0 0 0 5px; white-space: nowrap; }
+  .cm-admin-table td.cm-admin-expense-amount { grid-area: amount; align-self: start; font-size: .9375rem; }
+  .cm-admin-table td.cm-admin-expense-receipt { grid-area: receipt; }
+
+}
+
+@media (max-width: 520px) {
+  .cm-admin-receipt-dialog { width: 100%; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
+  .cm-admin-receipt-head { padding-top: max(8px, env(safe-area-inset-top)); }
+  .cm-admin-receipt-body { padding-bottom: env(safe-area-inset-bottom); }
 }
 
 @media (max-width: 420px) {
@@ -348,7 +485,7 @@
   .cm-admin-hero-art { right: 16px; bottom: 14px; }
   .cm-admin-hero h1 { max-width: 72%; }
   .cm-admin-brand { font-size: .75rem; }
-  .cm-admin-signout { min-height: 36px; padding-inline: 8px; font-size: .75rem; }
+  .cm-admin-signout { padding-inline: 8px; font-size: .75rem; }
   .cm-admin-selected-user { flex-basis: calc(100% - 55px); }
   .cm-admin-expense-head .cm-admin-mobile-action { margin-left: auto; }
   .cm-admin-summary { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
@@ -356,10 +493,6 @@
   .cm-admin-summary dt svg { width: 14px; height: 14px; }
   .cm-admin-date-filter label { flex-basis: calc((100% - 8px) / 2); }
   .cm-admin-date-filter .cm-admin-primary { flex: 1; }
-  .cm-admin-table :is(th, td) { padding-inline: 4px; }
-  .cm-admin-table :is(th, td):nth-child(2) { width: 31%; }
-  .cm-admin-table :is(th, td):last-child { width: 28%; }
-  .cm-admin-category-icon { display: none; }
-  .cm-admin-table td { font-size: .75rem; }
-  .cm-admin-table time { white-space: nowrap; }
+  .cm-admin-expense-copy { gap: 6px; }
+  .cm-admin-category-icon { flex-basis: 28px; height: 28px; }
 }

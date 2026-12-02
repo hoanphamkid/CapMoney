@@ -20,7 +20,8 @@ const UserSchema = new Schema({
   phone: { type: String, trim: true, maxlength: 24 },
   role: { type: String, enum: ['user', 'admin'], default: 'user' },
   proPayment: { type: ProPaymentSchema, select: false },
-  status: { type: String, enum: ['active', 'locked'], default: 'active' },
+  status: { type: String, enum: ['active', 'locked', 'deleted'], default: 'active' },
+  receiptWriteVersion: { type: Number, select: false },
   emailVerifiedAt: { type: Date },
   lastLoginAt: { type: Date },
 }, { timestamps: true, collection: 'users' });

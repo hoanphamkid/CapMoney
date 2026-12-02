@@ -9,6 +9,7 @@ import { deletePrivateImage, saveBufferImage } from '../services/storageService.
 import { BankWebhookError, bankCategory, bankWalletId, parseBankTransactions, verifyBankWebhook } from '../utils/bankWebhook.js';
 import { sendBankNotifications } from '../services/bankNotificationService.js';
 import { settleProFromBankDelivery } from '../services/proPaymentSettlement.js';
+import { requireActiveReceiptOwner } from '../services/receiptAccess.js';
 
 function formatVND(amount: number): string {
   return amount.toLocaleString('vi-VN');
@@ -167,6 +168,7 @@ export const handleMbBankWebhook: RequestHandler = async (request, response) => 
     let results: Array<{ id: string; amount: number; type: string; dateKey: string; transactionTime: string; referenceCode: string; duplicate: boolean }> = [];
     try {
       await session.withTransaction(async () => {
+        await requireActiveReceiptOwner(userId, session);
         results = [];
         for (const tx of transactions) {
           const existing = await TransactionModel.findOne({ userId, idempotencyKey: { $in: [tx.idempotencyKey, tx.referenceCode] } }).session(session).lean();

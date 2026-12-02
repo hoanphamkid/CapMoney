@@ -73,6 +73,7 @@ export const login: RequestHandler = async (request, response) => {
   const input = loginSchema.parse(request.body);
   const user = await UserModel.findOne({ email: input.email.toLowerCase() }).select('+passwordHash +proPayment');
   if (!user || !(await verifyPassword(input.password, user.passwordHash))) throw new AppError(401, 'Email hoặc mật khẩu không đúng', 'INVALID_CREDENTIALS');
+  if (user.status === 'deleted') throw new AppError(403, 'Tài khoản đã bị xóa.', 'ACCOUNT_DELETED');
   if (user.status !== 'active') throw new AppError(423, 'Tài khoản đang bị khóa. Vui lòng liên hệ hỗ trợ.', 'ACCOUNT_LOCKED');
   user.lastLoginAt = new Date();
   await user.save();

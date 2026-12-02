@@ -5,11 +5,19 @@ test('opens the private admin dashboard, searches for a user and filters their e
   const admin = { id: 'admin', name: 'Quản trị CapMoney', email: 'admin@example.test', role: 'admin' };
   const alice = { id: 'alice', name: 'Minh Anh', email: 'minhanh@example.test' };
   const bob = { id: 'bob', name: 'Hải Nam', email: 'hainam@example.test' };
-  const expense = (id: string, note: string, dateKey: string, amountMinor: number) => ({
-    id, note, dateKey, amountMinor, currency: 'VND', categoryId: 'food', status: 'posted',
+  const receiptPath = `/admin/users/${alice.id}/expenses/2/image`;
+  const expense = (id: string, note: string, dateKey: string, amountMinor: number, receipt: { path: string } | null = null) => ({
+    id, note, dateKey, amountMinor, receipt, currency: 'VND', categoryId: 'food', status: 'posted',
   });
-  const expenses = [expense('2', 'Ăn tối', '2026-11-02', 12_500_000), expense('1', 'Mua cà phê', '2026-11-01', 4_000_000)];
+  const expenses = [
+    { ...expense('2', 'Ăn tối', '2026-11-02', 12_500_000, { path: receiptPath }), transactionTime: '18:00:00', source: 'webhook_mbbank' },
+    expense('1', 'Mua cà phê', '2026-11-01', 4_000_000),
+  ];
+  let receiptRequests = 0;
+  let receiptUnavailable = true;
   let loggedIn = false;
+  let deleteRequests = 0;
+  let bobDeleted = false;
   await page.route('**/api/**', route => {
     const { pathname, searchParams } = new URL(route.request().url());
     if (pathname === '/api/auth/login') {
@@ -21,8 +29,15 @@ test('opens the private admin dashboard, searches for a user and filters their e
     if (pathname === '/api/transactions') return route.fulfill({ json: { transactions: [] } });
     if (pathname === '/api/admin/users') {
       const query = searchParams.get('q') ?? '';
-      const users = [alice, bob].filter(user => `${user.name} ${user.email}`.includes(query));
+      const users = (bobDeleted ? [alice] : [alice, bob]).filter(user => `${user.name} ${user.email}`.includes(query));
       return route.fulfill({ json: { users, total: users.length, pageSize: 20 } });
+    }
+    if (pathname === `/api${receiptPath}`) {
+      if (route.request().resourceType() !== 'image') {
+        receiptRequests++;
+        if (receiptUnavailable) return route.fulfill({ status: 404, json: {} });
+      }
+      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="1400"><rect width="480" height="1400" fill="white"/><text x="30" y="60">Bill test</text></svg>' });
     }
     if (pathname === `/api/admin/users/${alice.id}/expenses`) {
       const from = searchParams.get('from');
@@ -30,12 +45,17 @@ test('opens the private admin dashboard, searches for a user and filters their e
       const index = Number(searchParams.get('page')) - 1;
       const matching = expenses.filter(row => (!from || row.dateKey >= from) && (!to || row.dateKey <= to));
       return route.fulfill({ json: {
-        user: alice, expenses: matching.slice(index, index + 1), total: matching.length, pageSize: 1,
+        user: alice, expenses: matching.slice(index, index + 1), total: matching.length, pageSize: 1, canDelete: false,
         summary: [{ currency: 'VND', spentMinor: matching.reduce((sum, row) => sum + row.amountMinor, 0) }],
       } });
     }
     if (pathname === `/api/admin/users/${bob.id}/expenses`) {
-      return route.fulfill({ json: { user: bob, expenses: [], summary: [], total: 0, pageSize: 30 } });
+      return route.fulfill({ json: { user: bob, expenses: [], summary: [], total: 0, pageSize: 30, canDelete: true } });
+    }
+    if (pathname === `/api/admin/users/${bob.id}` && route.request().method() === 'DELETE') {
+      deleteRequests++;
+      bobDeleted = true;
+      return route.fulfill({ status: 204 });
     }
     return route.fulfill({ status: 404, json: {} });
   });
@@ -68,8 +88,39 @@ test('opens the private admin dashboard, searches for a user and filters their e
   await expect(search).toBeHidden();
   await expect(details).toContainText('165.000');
   await expect(expensesTable).toContainText('Ăn tối');
+  const viewBill = expensesTable.getByRole('button', { name: 'Xem bill của Ăn tối' });
+  const thumbnail = viewBill.locator('img');
+  await expect(thumbnail).toBeVisible();
+  expect(await thumbnail.evaluate(element => (element as HTMLImageElement).naturalWidth)).toBe(480);
+  expect(receiptRequests).toBe(0);
+  await thumbnail.click();
+  const bill = page.getByRole('dialog', { name: 'Ảnh bill' });
+  await expect(bill.getByRole('alert')).toHaveText('Không tải được ảnh bill.');
+  await expect(bill.getByText('MB Bank Auto', { exact: true })).toBeVisible();
+  await expect(bill.getByText('18:00:00', { exact: true })).toBeVisible();
+  await expect(bill.getByText('Chi tiêu', { exact: true })).toBeVisible();
+  await expect(bill.getByRole('heading', { name: /125\.000\s₫/ })).toBeVisible();
+  await expect(bill.getByText('Ăn tối', { exact: true })).toBeVisible();
+  await expect(bill.locator('time[datetime="2026-11-02"]')).toHaveText(/2 tháng 11,? 2026/);
+  await expect(bill.getByText('Ăn uống', { exact: true })).toBeVisible();
+  receiptUnavailable = false;
+  await bill.getByRole('button', { name: 'Thử lại' }).click();
+  const image = bill.getByRole('img', { name: 'Ảnh bill của Ăn tối' });
+  await expect(image).toBeVisible();
+  expect(await image.evaluate(element => (element as HTMLImageElement).naturalWidth)).toBe(480);
+  const viewport = bill.getByRole('region', { name: 'Nội dung ảnh bill' });
+  expect(await viewport.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+  await bill.getByRole('button', { name: 'Phóng to' }).click();
+  expect(await viewport.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+  await bill.getByRole('button', { name: 'Thu nhỏ' }).click();
+  expect(await viewport.evaluate(element => element.scrollWidth)).toBe(await viewport.evaluate(element => element.clientWidth));
+  await bill.getByRole('button', { name: 'Đóng ảnh bill' }).click();
+  await expect(bill).toHaveCount(0);
+  await expect(viewBill).toBeFocused();
   await details.getByRole('button', { name: 'Trang sau' }).click();
   await expect(expensesTable).toContainText('Mua cà phê');
+  await expect(expensesTable.getByRole('button', { name: /Xem bill/ })).toHaveCount(0);
+  await expect(details.getByRole('button', { name: 'Xóa tài khoản' })).toHaveCount(0);
 
   const from = details.getByLabel('Từ ngày');
   const to = details.getByLabel('Đến ngày');
@@ -99,6 +150,33 @@ test('opens the private admin dashboard, searches for a user and filters their e
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(search).toBeVisible();
   await expect(page.getByRole('region', { name: bob.name })).toBeVisible();
+  await page.getByRole('button', { name: /Minh Anh/ }).click();
+  await expect(expensesTable.getByRole('columnheader', { name: 'Ảnh bill' })).toBeVisible();
+  await viewBill.click();
+  await expect(image).toBeVisible();
+  await expect(bill.getByRole('heading', { name: /125\.000\s₫/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(bill).toHaveCount(0);
+
+  await page.setViewportSize({ width: 674, height: 750 });
+  await expect(search).toBeHidden();
+  await expect(expensesTable.getByRole('row', { name: /Ăn tối/ })).toHaveCSS('display', 'grid');
+  await expect(thumbnail).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await details.getByRole('button', { name: 'Đổi người dùng' }).click();
+  await page.getByRole('button', { name: /Hải Nam/ }).click();
+  const deleteAccount = page.getByRole('button', { name: 'Xóa tài khoản' });
+  await deleteAccount.click();
+  const confirmation = page.getByRole('alertdialog', { name: 'Xóa tài khoản?' });
+  await expect(confirmation).toContainText(bob.email);
+  await confirmation.getByRole('button', { name: 'Hủy', exact: true }).click();
+  expect(deleteRequests).toBe(0);
+  await deleteAccount.click();
+  await confirmation.getByRole('button', { name: 'Xác nhận xóa' }).click();
+  await expect(page.getByText(`Đã xóa tài khoản ${bob.name}.`)).toBeVisible();
+  await expect(page.getByRole('button', { name: /Hải Nam/ })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Người dùng', exact: true })).toBeFocused();
+  expect(deleteRequests).toBe(1);
 });
 
 test('blocks the admin page for regular accounts without requesting administrative data', async ({ page }) => {

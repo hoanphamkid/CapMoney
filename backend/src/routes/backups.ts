@@ -11,6 +11,7 @@ import { ProfileModel } from '../models/Profile.js';
 import { UserModel } from '../models/User.js';
 import { LoanModel, loanKey } from '../models/Loan.js';
 import { backupPayloadSchema, backupSummary, captureAccount, newId, preferencesSchema, storeBackup } from '../services/backupService.js';
+import { requireActiveReceiptOwner } from '../services/receiptAccess.js';
 import { deletePrivateImage, savePrivateImage } from '../services/storageService.js';
 
 const deviceSchema = z.object({ deviceId: z.string().uuid(), deviceName: z.string().trim().min(1).max(80) });
@@ -72,6 +73,7 @@ backupsRouter.post('/:id/restore', async (req, res) => {
       preparedImages.set(tx.id, { key, mimetype, size: bytes.length });
     }
     await session.withTransaction(async () => {
+      if (payload.transactions.some(tx => tx.image || tx.externalImageUrl)) await requireActiveReceiptOwner(userId, session);
       const before = await captureAccount(userId, input.preferences, session);
       const safety = await storeBackup(userId, before, { deviceId: input.deviceId, deviceName: input.deviceName, kind: 'before_restore', label: 'Tự lưu trước khi khôi phục' }, session);
       safetyBackupId = String(safety._id);

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { AppError, logger } from '../middleware/error.js';
 import { WalletModel } from '../models/Wallet.js';
 import { TransactionModel } from '../models/Transaction.js';
+import { requireActiveReceiptOwner } from '../services/receiptAccess.js';
 import { deletePrivateImage, publicTransactionImageUrl, readPrivateImage, savePrivateImage } from '../services/storageService.js';
 
 const walletSchema = z.object({ name: z.string().trim().min(1).max(80), type: z.enum(['cash', 'bank', 'savings', 'e_wallet', 'credit', 'custom']).default('cash'), openingBalance: z.coerce.number().min(0).default(0), currency: z.string().length(3).default('VND'), color: z.string().regex(/^#[0-9a-f]{6}$/i).default('#163e36') });
@@ -108,12 +109,16 @@ export const replaceTransactionImage: RequestHandler = async (request, response)
   const imageKey = await savePrivateImage(file);
   let previous;
   try {
-    previous = await TransactionModel.findOneAndUpdate(
-      { _id: transactionId, userId: request.user!.id, type: { $ne: 'transfer' } },
-      { $set: { imageKey, imageMimeType: file.mimetype, imageSize: file.size }, $unset: { externalImageUrl: 1 } },
-      { returnDocument: 'before' },
-    ).select('imageKey').lean();
-    if (!previous) throw new AppError(404, 'Không tìm thấy giao dịch có thể gắn ảnh.', 'TRANSACTION_NOT_FOUND');
+    previous = await mongoose.connection.transaction(async session => {
+      await requireActiveReceiptOwner(request.user!.id, session);
+      const transaction = await TransactionModel.findOneAndUpdate(
+        { _id: transactionId, userId: request.user!.id, type: { $ne: 'transfer' } },
+        { $set: { imageKey, imageMimeType: file.mimetype, imageSize: file.size }, $unset: { externalImageUrl: 1 } },
+        { returnDocument: 'before', session },
+      ).select('imageKey').lean();
+      if (!transaction) throw new AppError(404, 'Không tìm thấy giao dịch có thể gắn ảnh.', 'TRANSACTION_NOT_FOUND');
+      return transaction;
+    });
   } catch (error) {
     await deletePrivateImage(imageKey).catch(err => logger.warn({ err }, 'could not clean up unused transaction image'));
     throw error;
@@ -137,6 +142,7 @@ export const createTransaction: RequestHandler = async (request, response) => {
   try {
     let created: any;
     await session.withTransaction(async () => {
+      if (imageKey || input.imageUrl) await requireActiveReceiptOwner(userId, session);
       created = await TransactionModel.create([{
         userId,
         walletId,
@@ -179,6 +185,7 @@ export const updateTransaction: RequestHandler = async (request, response) => {
   const txDateTime = new Date(`${input.transactionDate}T${timePart}.000Z`);
   try {
     await session.withTransaction(async () => {
+      if (replacementKey || externalImageUpdate) await requireActiveReceiptOwner(userId, session);
       if (oldType !== 'transfer' && oldWallet) await WalletModel.updateOne({ _id: oldWallet }, { $inc: { balanceMinor: -delta(oldType, oldAmount) } }, { session });
       if (oldType === 'transfer') { await WalletModel.updateOne({ _id: oldWallet }, { $inc: { balanceMinor: oldAmount } }, { session }); await WalletModel.updateOne({ _id: oldTo }, { $inc: { balanceMinor: -oldAmount } }, { session }); }
       Object.assign(existing, {
