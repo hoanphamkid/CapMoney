@@ -59,7 +59,39 @@ export const updateWallet: RequestHandler = async (request, response) => { const
 export const deleteWallet: RequestHandler = async (request, response) => { const wallet = await WalletModel.findOne({ _id: request.params.id, userId: request.user!.id, active: true }); if (!wallet) throw new AppError(404, 'Không tìm thấy ví', 'WALLET_NOT_FOUND'); const related = await TransactionModel.exists({ userId: request.user!.id, $or: [{ walletId: wallet._id }, { toWalletId: wallet._id }] }); if (related) throw new AppError(409, 'Ví đã có giao dịch, hãy lưu trữ thay vì xóa', 'WALLET_HAS_TRANSACTIONS'); wallet.active = false; await wallet.save(); response.status(204).send(); };
 export const archiveWallet: RequestHandler = async (request, response) => { const wallet = await WalletModel.findOneAndUpdate({ _id: request.params.id, userId: request.user!.id, active: true }, { $set: { active: false } }, { new: true }); if (!wallet) throw new AppError(404, 'Không tìm thấy ví', 'WALLET_NOT_FOUND'); response.status(204).send(); };
 
-export const listTransactions: RequestHandler = async (request, response) => { const query: Record<string, unknown> = { userId: request.user!.id }; if (typeof request.query.from === 'string') query.dateKey = { ...(query.dateKey as object ?? {}), $gte: request.query.from }; if (typeof request.query.to === 'string') query.dateKey = { ...(query.dateKey as object ?? {}), $lte: request.query.to }; if (typeof request.query.walletId === 'string' && mongoose.isValidObjectId(request.query.walletId)) query.$or = [{ walletId: request.query.walletId }, { toWalletId: request.query.walletId }]; const rows = await TransactionModel.find(query).sort({ transactionDate: -1 }).limit(500).lean(); response.json({ transactions: rows.map(toPublic) }); };
+const transactionPageSchema = z.object({
+  from: z.iso.date(),
+  to: z.iso.date(),
+  cursor: z.union([z.literal('start'), z.string().regex(/^[a-f\d]{24}$/i)]),
+}).refine(({ from, to }) => from <= to, { message: 'Ngày kết thúc phải từ ngày bắt đầu trở đi.' });
+
+export const listTransactions: RequestHandler = async (request, response) => {
+  const { from, to, walletId, cursor } = request.query;
+  const query: Record<string, unknown> = { userId: request.user!.id };
+  const dateRange = {
+    ...(typeof from === 'string' && { $gte: from }),
+    ...(typeof to === 'string' && { $lte: to }),
+  };
+  if (typeof from === 'string' || typeof to === 'string') query.dateKey = dateRange;
+  if (typeof walletId === 'string' && mongoose.isValidObjectId(walletId)) {
+    query.$or = [{ walletId }, { toWalletId: walletId }];
+  }
+
+  const pageSize = 500;
+  if (cursor === undefined) {
+    const rows = await TransactionModel.find(query).sort({ transactionDate: -1 }).limit(pageSize).lean();
+    response.json({ transactions: rows.map(toPublic) });
+    return;
+  }
+
+  const page = transactionPageSchema.parse(request.query);
+  if (page.cursor !== 'start') query._id = { $lt: page.cursor };
+  const rows = await TransactionModel.find(query).sort({ _id: -1 }).limit(pageSize + 1).lean();
+  response.json({
+    transactions: rows.slice(0, pageSize).map(toPublic),
+    nextCursor: rows.length > pageSize ? String(rows[pageSize - 1]._id) : null,
+  });
+};
 
 export const getTransaction: RequestHandler = async (request, response) => {
   const transactionId = typeof request.params.id === 'string' ? id(request.params.id) : undefined;

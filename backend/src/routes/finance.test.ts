@@ -66,6 +66,35 @@ function postReceipt() {
     .attach('image', photo, { filename: 'receipt.jpg', contentType: 'image/jpeg' });
 }
 
+describe('transaction date range', () => {
+  it('paginates matching transactions with both endpoints included', async ({ onTestFinished }) => {
+    const owner = await UserModel.create({ email: 'range-owner@example.test', name: 'Owner', passwordHash: 'test-only' });
+    onTestFinished(async () => {
+      await TransactionModel.deleteMany({ userId: owner._id });
+      await UserModel.deleteOne({ _id: owner._id });
+    });
+    const access = `capmoney_access=${signAccessToken({ sub: String(owner._id), role: 'user' })}`;
+    const from = '2026-09-29';
+    const to = '2026-10-02';
+    const dates = ['2026-09-28', from, ...Array<string>(500).fill(to), '2026-10-03'];
+    await TransactionModel.insertMany(dates.map((dateKey, index) => ({
+      userId: owner._id, type: 'expense', amountMinor: 10_000, dateKey, transactionDate: new Date(dateKey),
+      idempotencyKey: `range-${index}`,
+    })));
+
+    const first = await request(app).get('/api/transactions').set('Cookie', access).query({ from, to, cursor: 'start' });
+    expect(first.status).toBe(200);
+    expect(first.body.transactions).toHaveLength(500);
+    expect(first.body.transactions.every((row: { dateKey: string }) => row.dateKey === to)).toBe(true);
+    expect(first.body.nextCursor).toBe(first.body.transactions[499].id);
+
+    const second = await request(app).get('/api/transactions').set('Cookie', access).query({ from, to, cursor: first.body.nextCursor });
+    expect(second.status).toBe(200);
+    expect(second.body.transactions).toMatchObject([{ dateKey: from }]);
+    expect(second.body.nextCursor).toBeNull();
+  });
+});
+
 describe('receipt transaction storage', () => {
   it('saves a receipt on a read-only server and preserves it after reconnecting', async () => {
     const readOnlyError = Object.assign(new Error('read-only file system'), { code: 'EROFS' });

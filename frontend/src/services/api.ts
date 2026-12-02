@@ -779,11 +779,19 @@ export const api = {
     return normalizeTransaction(result.transaction);
   },
 
-  transactions: (params: { from?: string; to?: string; walletId?: string } = {}) =>
+  transactions: (params: { from?: string; to?: string; walletId?: string } = {}, { allPages = false } = {}) =>
     withFallback(
-      () => {
+      async () => {
         const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value) as Array<[string, string]>);
-        return request<{ transactions: Transaction[] }>('/transactions' + (query.size ? `?${query}` : '')).then(result => ({ ...result, transactions: result.transactions.map(normalizeTransaction) }));
+        const transactions: Transaction[] = [];
+        let cursor: string | null | undefined = allPages ? 'start' : null;
+        do {
+          if (cursor) query.set('cursor', cursor);
+          const page: { transactions: Transaction[]; nextCursor?: string | null } = await request('/transactions' + (query.size ? `?${query}` : ''));
+          transactions.push(...page.transactions.map(normalizeTransaction));
+          cursor = allPages ? page.nextCursor : null;
+        } while (cursor);
+        return { transactions };
       },
       async () => {
         const db = loadDb();

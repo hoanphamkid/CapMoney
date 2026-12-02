@@ -12,8 +12,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { registrationMessage, dismissRegistrationMessage } = useAuth();
   const { pathname } = useLocation();
   const isCalendar = /^\/app(?:\/calendar)?\/?$/i.test(pathname);
+  const isAdmin = /^\/admin\/?$/i.test(pathname);
   const [bankEvent, setBankEvent] = useState<BankEvent | null>(null);
   const { theme, colorMode, wallpaper } = useAppTheme();
+  const pageWallpaper = isAdmin ? null : wallpaper;
   const onTransaction = useCallback((event: BankEvent) => setBankEvent(event), []);
   useBankRealtime(onTransaction);
   useEffect(() => {
@@ -23,10 +25,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [bankEvent]);
 
   return (
-    <div className="cm-app-shell" data-app-theme={theme} data-color-mode={colorMode} data-wallpaper={wallpaper ? '' : undefined}>
-      {wallpaper && <div className="cm-app-wallpaper" aria-hidden="true"
-        style={{ '--wallpaper-bleed': `${wallpaper.blur * 2}px` } as CSSProperties}>
-        <img src={wallpaper.src} alt="" style={{ filter: wallpaperFilter(wallpaper) }} />
+    <div className="cm-app-shell" data-app-theme={theme} data-color-mode={colorMode} data-admin-page={isAdmin ? '' : undefined} data-wallpaper={pageWallpaper ? '' : undefined}>
+      {pageWallpaper && <div className="cm-app-wallpaper" aria-hidden="true"
+        style={{ '--wallpaper-bleed': `${pageWallpaper.blur * 2}px` } as CSSProperties}>
+        <img src={pageWallpaper.src} alt="" style={{ filter: wallpaperFilter(pageWallpaper) }} />
       </div>}
       <main className="cm-app-content">
         {registrationMessage && (
@@ -39,7 +41,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
         {children}
       </main>
-      {!isCalendar && <WalkingPets />}
+      {!isCalendar && !isAdmin && <WalkingPets />}
       {bankEvent && <div className="bank-notification-toast" role="status" aria-live="polite">
         <Link to={`/app/transactions?transaction=${encodeURIComponent(bankEvent.id)}`} onClick={() => setBankEvent(null)}>
           <strong>MB Bank · {bankEvent.type === 'income' ? 'Nhận tiền' : 'Chuyển tiền'}</strong>

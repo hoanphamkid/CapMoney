@@ -4,29 +4,43 @@ import { DashboardRecentTransactions, transactionTitle } from '../components/Das
 import { ExpenseCapture } from '../components/ExpenseCapture';
 import { ExpenseDetail } from '../components/ExpenseDetail';
 import { CATEGORY_LABELS, INCOME_CATEGORY_LABELS, MonthlyReport, type ReportFlowType } from '../components/MonthlyReport';
-import { isInReportRange, reportRange, reportRangeLabel, type ReportPeriod } from '../components/reportPeriod';
+import { isInReportRange, reportDayKey, reportRange, reportRangeLabel, type ReportRange, type ReportTimeFilter } from '../components/reportPeriod';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { api, type CalendarEvent, type Transaction, type Wallet } from '../services/api';
 import './dashboard.css';
 
 const amountFormat = new Intl.NumberFormat('vi-VN');
 const flowFormat = new Intl.NumberFormat('vi-VN', { signDisplay: 'exceptZero' });
+const historyLimit = 500;
 
 export function DashboardPage() {
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [fullMonth, setFullMonth] = useState<{ key: string; transactions: Transaction[] } | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
   const [detail, setDetail] = useState<CalendarEvent | null>(null);
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [selectedFlowType, setSelectedFlowType] = useState<ReportFlowType>('all');
   const [selectedIncomeCategory, setSelectedIncomeCategory] = useState('all');
-  const [selectedPeriod, setSelectedPeriod] = useState<ReportPeriod | null>(null);
-  const today = todayKey();
-  const dateRange = useMemo(() => selectedPeriod ? reportRange(selectedPeriod, today) : null, [selectedPeriod, today]);
+  const [timeFilter, setTimeFilter] = useState<ReportTimeFilter>(null);
+  const [rangeResult, setRangeResult] = useState<{ range: ReportRange; transactions: Transaction[] | null } | null>(null);
+  const today = reportDayKey(new Date());
+  const currentMonth = today.slice(0, 7);
+  const monthTransactions = transactions.length < historyLimit
+    ? transactions
+    : fullMonth?.key === currentMonth ? fullMonth.transactions : null;
+  const customRange = timeFilter && 'from' in timeFilter ? timeFilter : null;
+  const dateRange = useMemo(() => timeFilter && ('from' in timeFilter ? timeFilter : reportRange(timeFilter, today)), [timeFilter, today]);
+  const activeRangeResult = rangeResult?.range === customRange ? rangeResult : null;
+  const rangeStatus = !customRange || activeRangeResult?.transactions ? 'ready' : activeRangeResult ? 'error' : 'loading';
+  const rangeTransactions = activeRangeResult?.transactions;
+  const transactionsInView = rangeTransactions ?? transactions;
   const requestVersion = useRef(0);
-  useAutoRefresh(() => load());
+  const rangeRequestVersion = useRef(0);
+  const reload = () => Promise.all([load(), loadRange()]);
+  useAutoRefresh(reload);
 
-  const recentTransactions = useMemo(() => transactions
+  const recentTransactions = useMemo(() => transactionsInView
     .filter(tx => {
       if (dateRange && !isInReportRange(tx.dateKey, dateRange)) return false;
       if (selectedFlowType === 'income') return tx.type === 'income' && (selectedIncomeCategory === 'all' || tx.categoryId === selectedIncomeCategory);
@@ -34,20 +48,20 @@ export function DashboardPage() {
       return selectedCategory === 'all' || (tx.type === 'expense' && tx.categoryId === selectedCategory);
     })
     .sort((a, b) => b.dateKey.localeCompare(a.dateKey) || (b.transactionTime ?? '').localeCompare(a.transactionTime ?? '') || (b.createdAt ?? '').localeCompare(a.createdAt ?? '')),
-  [transactions, selectedCategory, selectedFlowType, selectedIncomeCategory, dateRange]);
+  [transactionsInView, selectedCategory, selectedFlowType, selectedIncomeCategory, dateRange]);
 
   const recentFlowLabel = selectedFlowType === 'income'
     ? `Tiền vào${selectedIncomeCategory === 'all' ? '' : ` · ${INCOME_CATEGORY_LABELS[selectedIncomeCategory] ?? 'Thu khác'}`}`
     : selectedFlowType === 'expense'
       ? `Tiền ra${selectedCategory === 'all' ? '' : ` · ${CATEGORY_LABELS[selectedCategory] ?? 'Khác'}`}`
       : selectedCategory === 'all' ? '' : `Chi · ${CATEGORY_LABELS[selectedCategory] ?? 'Khác'}`;
-  const recentFilterLabel = dateRange ? `${recentFlowLabel} · ${reportRangeLabel(dateRange)}` : recentFlowLabel;
+  const recentFilterLabel = [recentFlowLabel, dateRange ? reportRangeLabel(dateRange) : ''].filter(Boolean).join(' · ');
 
   const clearRecentFilter = () => {
     setSelectedCategory('all');
     setSelectedFlowType('all');
     setSelectedIncomeCategory('all');
-    setSelectedPeriod(null);
+    setTimeFilter(null);
   };
 
   const load = async () => {
@@ -57,8 +71,33 @@ export function DashboardPage() {
       if (version !== requestVersion.current) return;
       setWallets(w.wallets);
       setTransactions(t.transactions);
+
+      if (t.transactions.length < historyLimit) {
+        setFullMonth(null);
+        return;
+      }
+
+      // The recent history can omit earlier transactions in a busy month.
+      const now = new Date();
+      const from = reportDayKey(new Date(now.getFullYear(), now.getMonth(), 1));
+      const to = reportDayKey(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+      const month = await api.transactions({ from, to }, { allPages: true });
+      if (version === requestVersion.current) setFullMonth({ key: from.slice(0, 7), transactions: month.transactions });
     } catch {
       // Ignore load errors
+    }
+  };
+
+  const loadRange = async () => {
+    if (!customRange) return;
+    const version = ++rangeRequestVersion.current;
+    try {
+      const result = await api.transactions(customRange, { allPages: true });
+      if (version === rangeRequestVersion.current) setRangeResult({ range: customRange, transactions: result.transactions });
+    } catch {
+      if (version === rangeRequestVersion.current) {
+        setRangeResult(previous => previous?.range === customRange ? previous : { range: customRange, transactions: null });
+      }
     }
   };
 
@@ -66,13 +105,24 @@ export function DashboardPage() {
     void load();
     return () => { requestVersion.current++; };
   }, []);
+  useEffect(() => {
+    void loadRange();
+    return () => { rangeRequestVersion.current++; };
+  }, [customRange]);
 
-  const stats = useMemo(() => {
-    const totalBalance = wallets.reduce((sum, w) => sum + w.balance, 0);
-    const income = transactions.filter(t => t.type === 'income').reduce((sum, t) => sum + t.amount, 0);
-    const expense = transactions.filter(t => t.type === 'expense').reduce((sum, t) => sum + t.amount, 0);
-    return { totalBalance, income, expense, net: income - expense };
-  }, [wallets, transactions]);
+  const totalBalance = wallets.reduce((sum, wallet) => sum + wallet.balance, 0);
+  const monthlyFlow = useMemo(() => {
+    if (!monthTransactions) return null;
+    let income = 0;
+    let expense = 0;
+    for (const transaction of monthTransactions) {
+      if (transaction.dateKey.slice(0, 7) !== currentMonth) continue;
+      if (transaction.type === 'income') income += transaction.amount;
+      if (transaction.type === 'expense') expense += transaction.amount;
+    }
+    return { income, expense, net: income - expense };
+  }, [monthTransactions, currentMonth]);
+  const net = monthlyFlow?.net ?? 0;
 
   const openDetail = (row: Transaction) => {
     setDetail({
@@ -98,53 +148,61 @@ export function DashboardPage() {
             <span>Tổng số dư ví</span>
             <WalletCards size={21} aria-hidden="true" />
           </div>
-          <strong className="dashboard-money">{amountFormat.format(stats.totalBalance)} <span>₫</span></strong>
+          <strong className="dashboard-money">{amountFormat.format(totalBalance)} <span>₫</span></strong>
           <p>{wallets.length} ví đang hoạt động</p>
           <div className="dashboard-net">
-            <span>Dòng tiền ròng</span>
-            <span className="dashboard-net-value" data-flow={stats.net < 0 ? 'expense' : stats.net > 0 ? 'income' : undefined}>
-              {flowFormat.format(stats.net)} ₫
+            <span>Dòng tiền ròng tháng này</span>
+            <span className="dashboard-net-value" data-flow={net < 0 ? 'expense' : net > 0 ? 'income' : undefined}>
+              {monthlyFlow ? `${flowFormat.format(net)} ₫` : '—'}
             </span>
           </div>
         </div>
         <div className="metric-card dashboard-flows">
           <div data-flow="income">
-            <span className="dashboard-flow-label"><ArrowDownLeft size={16} aria-hidden="true" /> Tổng thu nhập</span>
-            <strong className="dashboard-money">{flowFormat.format(stats.income)} <span>₫</span></strong>
+            <span className="dashboard-flow-label"><ArrowDownLeft size={16} aria-hidden="true" /> Tổng thu tháng này</span>
+            <strong className="dashboard-money">{monthlyFlow ? <>{flowFormat.format(monthlyFlow.income)} <span>₫</span></> : '—'}</strong>
           </div>
           <div data-flow="expense">
-            <span className="dashboard-flow-label"><ArrowUpRight size={16} aria-hidden="true" /> Tổng chi tiêu</span>
-            <strong className="dashboard-money">{flowFormat.format(-stats.expense)} <span>₫</span></strong>
+            <span className="dashboard-flow-label"><ArrowUpRight size={16} aria-hidden="true" /> Tổng chi tháng này</span>
+            <strong className="dashboard-money">{monthlyFlow ? <>{flowFormat.format(-monthlyFlow.expense)} <span>₫</span></> : '—'}</strong>
           </div>
         </div>
       </section>
 
       <MonthlyReport
         transactions={transactions}
+        rangeTransactions={rangeTransactions ?? undefined}
+        rangeStatus={rangeStatus}
+        onRetryRange={() => {
+          setRangeResult(null);
+          void loadRange();
+        }}
         selectedCategory={selectedCategory}
         flowType={selectedFlowType}
         incomeCategory={selectedIncomeCategory}
-        selectedPeriod={selectedPeriod}
+        timeFilter={timeFilter}
         dateRange={dateRange}
         today={today}
-        onPeriodChange={setSelectedPeriod}
+        onTimeFilterChange={setTimeFilter}
         onCategoryChange={setSelectedCategory}
         onFilterChange={({ flowType, categoryId }) => {
-          if (flowType !== selectedFlowType) setSelectedPeriod(null);
+          if (flowType !== selectedFlowType && !customRange) setTimeFilter(null);
           setSelectedFlowType(flowType);
           setSelectedIncomeCategory(flowType === 'income' ? categoryId : 'all');
         }}
       />
 
-      <DashboardRecentTransactions
-        key={JSON.stringify([selectedFlowType, selectedCategory, selectedIncomeCategory, dateRange?.from, dateRange?.to])}
-        transactions={recentTransactions}
-        today={today}
-        filterLabel={recentFilterLabel}
-        onClearFilter={clearRecentFilter}
-        onOpen={openDetail}
-        onAdd={() => setCaptureOpen(true)}
-      />
+      {rangeStatus === 'ready' && (
+        <DashboardRecentTransactions
+          key={JSON.stringify([selectedFlowType, selectedCategory, selectedIncomeCategory, dateRange?.from, dateRange?.to])}
+          transactions={recentTransactions}
+          today={today}
+          filterLabel={recentFilterLabel}
+          onClearFilter={clearRecentFilter}
+          onOpen={openDetail}
+          onAdd={() => setCaptureOpen(true)}
+        />
+      )}
 
       {detail && (
         <ExpenseDetail
@@ -153,27 +211,22 @@ export function DashboardPage() {
           onClose={() => setDetail(null)}
           onChanged={() => {
             setDetail(null);
-            void load();
+            void reload();
           }}
         />
       )}
 
       {captureOpen && (
         <ExpenseCapture
-          selectedDate={todayKey()}
+          selectedDate={today}
           initialType="expense"
           onClose={() => setCaptureOpen(false)}
           onSaved={() => {
             setCaptureOpen(false);
-            void load();
+            void reload();
           }}
         />
       )}
     </div>
   );
-}
-
-function todayKey() {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }

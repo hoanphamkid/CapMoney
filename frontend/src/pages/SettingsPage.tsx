@@ -1,14 +1,14 @@
 import { ArrowLeft, Bell, Camera, Check, ChevronRight, CloudUpload, Crown, Download, Globe2, KeyRound, LoaderCircle, LogOut, Monitor, Pencil, ShieldCheck, Smartphone } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, authenticatedRequest } from '../services/api';
+import { api } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import { useAppTheme } from '../contexts/ThemeContext';
 import { AppearanceModeControls, HomeThemePicker } from '../components/HomeThemePicker';
 import { HOME_THEMES } from '../constants/appearance';
 import { AccountAvatar } from '../components/AccountAvatar';
 import { ProCheckout } from '../components/ProCheckout';
-import { bankPushEnabled, disableBankPush, enableBankPush, getBankPushConfig, isHomeScreenApp, type BankPushConfig } from '../services/bankNotifications';
+import { disableBankPush, enableBankPush, isHomeScreenApp, prepareBankPush, testBankPush, type BankPushDevice } from '../services/bankNotifications';
 import { ALL_CATEGORY_LABELS } from '../constants/categories';
 import { PRO_SETTINGS_PATH, SHOW_CAPMONEY_PRO } from '../constants/pro';
 import { encodeAvatar } from '../services/avatarImage';
@@ -52,12 +52,12 @@ export function SettingsPage() {
   const [error, setError] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [bankPush, setBankPush] = useState(false);
+  const [bankPushDevice, setBankPushDevice] = useState<BankPushDevice | null>(null);
   const [bankPushBusy, setBankPushBusy] = useState(true);
-  const [bankPushConfig, setBankPushConfig] = useState<BankPushConfig | null>(null);
   const [bankPushTestBusy, setBankPushTestBusy] = useState(false);
   const [sessionsBusy, setSessionsBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const bankPush = bankPushDevice?.enabled ?? false;
 
   useEffect(() => {
     heading.current?.focus();
@@ -70,25 +70,36 @@ export function SettingsPage() {
   }, [section]);
 
   useEffect(() => {
+    if (section !== 'notifications') return;
     let disposed = false;
-    void Promise.all([bankPushEnabled(), getBankPushConfig()]).then(([enabled, config]) => {
-      if (!disposed) { setBankPush(enabled); setBankPushConfig(config); }
-    })
-      .catch(() => {}).finally(() => { if (!disposed) setBankPushBusy(false); });
+    setBankPushBusy(true);
+    void prepareBankPush()
+      .then(device => { if (!disposed) setBankPushDevice(device); })
+      .catch(error => {
+        if (!disposed) {
+          setBankPushDevice(null);
+          setError(error instanceof Error ? error.message : 'Không kiểm tra được thông báo MB Bank.');
+        }
+      })
+      .finally(() => { if (!disposed) setBankPushBusy(false); });
     return () => { disposed = true; };
-  }, []);
+  }, [section]);
+
+  const setBankPushSubscription = (subscription: PushSubscription | null) => {
+    setBankPushDevice(device => device && { ...device, subscription, enabled: Boolean(subscription) });
+  };
 
   const toggleBankPush = async () => {
     setBankPushBusy(true); setError(''); setNotice('');
     try {
-      if (bankPush) await disableBankPush(); else {
-        // Keep permission.request() as the first async operation after the
-        // tap; this is required by Safari/iOS. The helper loads VAPID config
-        // after the permission prompt when the initial probe is still pending.
-        await enableBankPush(bankPushConfig ?? undefined);
+      if (bankPush) {
+        await disableBankPush();
+        setBankPushSubscription(null);
+        setNotice('Đã tắt thông báo MB Bank trên thiết bị này.');
+      } else {
+        setBankPushSubscription(await enableBankPush(bankPushDevice));
+        setNotice('Đã bật thông báo tiền vào và tiền ra MB Bank trên thiết bị này.');
       }
-      setBankPush(!bankPush);
-      setNotice(bankPush ? 'Đã tắt thông báo MB Bank trên thiết bị này.' : 'Đã bật thông báo tiền vào và tiền ra MB Bank trên thiết bị này.');
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Không thể thay đổi thông báo MB Bank.');
     } finally { setBankPushBusy(false); }
@@ -97,12 +108,24 @@ export function SettingsPage() {
   const sendBankPushTest = async () => {
     setBankPushTestBusy(true); setError(''); setNotice('');
     try {
-      const result = await authenticatedRequest<{ sent: number; removed: number; failed: number; devices: number }>('/notifications/test', { method: 'POST' });
-      if (result.sent > 0) setNotice('Đã gửi thông báo thử. Kiểm tra Notification Center trên iPhone.');
-      else if (result.removed > 0) setError('Subscription trên thiết bị đã hết hạn. Hãy tắt rồi bật lại thông báo.');
-      else if (result.devices === 0) setError('Thiết bị này chưa đăng ký nhận thông báo. Hãy tắt rồi bật lại công tắc MB Bank.');
-      else if (result.failed > 0) setError('Apple từ chối subscription hiện tại. Hãy tắt rồi bật lại công tắc MB Bank để tạo subscription mới.');
-      else setError('Máy chủ chưa gửi được thông báo tới thiết bị này. Hãy kiểm tra VAPID và quyền thông báo trên iPhone.');
+      const { outcome, status, reason } = await testBankPush();
+      const details = reason ?? (status ? `HTTP ${status}` : '');
+      const diagnostic = details ? ` (${details})` : '';
+      if (outcome === 'sent') {
+        setNotice('Dịch vụ thông báo đã chấp nhận gửi thử. Hãy kiểm tra thông báo trên thiết bị này.');
+      } else if (outcome === 'expired' || outcome === 'key-mismatch' || outcome === 'not-registered') {
+        await disableBankPush();
+        setBankPushSubscription(null);
+        setError(outcome === 'key-mismatch'
+          ? 'Khóa gửi đã thay đổi. Hãy bật lại công tắc MB Bank để đăng ký thiết bị.'
+          : 'Đăng ký thông báo của thiết bị không còn hiệu lực. Hãy bật lại công tắc MB Bank.');
+      } else if (outcome === 'vapid-rejected') {
+        setError(`Dịch vụ thông báo từ chối xác thực${diagnostic}. Cần kiểm tra cặp khóa và địa chỉ liên hệ VAPID trên máy chủ.`);
+      } else if (outcome === 'temporarily-unavailable') {
+        setError('Dịch vụ thông báo đang bận hoặc không phản hồi. Hãy thử lại sau.');
+      } else {
+        setError(`Dịch vụ thông báo từ chối lần gửi thử${diagnostic}.`);
+      }
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Không thể gửi thông báo thử.');
     } finally { setBankPushTestBusy(false); }
@@ -261,6 +284,7 @@ export function SettingsPage() {
             <SettingsLink section="install" icon={<Smartphone size={19} />} detail={installed ? 'Đã cài đặt' : undefined} />
           </SettingsGroup>
           <SettingsGroup title="Tài khoản và bảo mật">
+            {user?.role === 'admin' && <SettingsLink to="/admin" title="Trang quản trị" icon={<ShieldCheck size={19} />} />}
             <SettingsLink section="password" icon={<KeyRound size={19} />} />
             <SettingsLink section="sessions" icon={<ShieldCheck size={19} />} />
           </SettingsGroup>
@@ -371,17 +395,17 @@ export function SettingsPage() {
       {section === 'notifications' && (
         <>
           <SettingsGroup title="MB Bank">
-            <SettingsSwitch label="Thông báo tiền vào và tiền ra MB Bank" checked={bankPush} busy={bankPushBusy} onClick={() => void toggleBankPush()} />
+            <SettingsSwitch label="Thông báo tiền vào và tiền ra MB Bank" checked={bankPush} busy={bankPushBusy || bankPushTestBusy} onClick={() => void toggleBankPush()} />
           </SettingsGroup>
           <div className="cm-settings-detail">
             <p role="status">
-              {bankPushBusy ? 'Đang kiểm tra thông báo…' : bankPushConfig?.enabled
-                ? 'Máy chủ đã sẵn sàng gửi thông báo.'
+              {bankPushBusy ? 'Đang kiểm tra thông báo…' : bankPushDevice?.config.enabled
+                ? 'Máy chủ đã cấu hình thông báo đẩy.'
                 : 'Chưa xác nhận máy chủ có thể gửi thông báo.'}
             </p>
             {!installed && <p>Trên iPhone hoặc iPad, hãy mở CapMoney từ biểu tượng đã thêm vào màn hình chính để bật thông báo.</p>}
             <button type="button" className="cm-settings-button" disabled={!bankPush || bankPushBusy || bankPushTestBusy} onClick={() => void sendBankPushTest()}>
-              <Bell size={17} aria-hidden="true" /> {bankPushTestBusy ? 'Đang gửi…' : 'Gửi thông báo thử'}
+              <Bell size={17} aria-hidden="true" /> {bankPushTestBusy ? 'Đang gửi…' : 'Gửi thử trên thiết bị này'}
             </button>
           </div>
           <SettingsGroup title="Nhắc nhở">

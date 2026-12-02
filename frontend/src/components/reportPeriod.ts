@@ -6,15 +6,16 @@ export const REPORT_PERIODS = [
 
 export type ReportPeriod = (typeof REPORT_PERIODS)[number];
 export type ReportRange = { from: string; to: string };
+export type ReportTimeFilter = ReportPeriod | ReportRange | null;
 
 export function reportDayKey(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  return `${String(date.getFullYear()).padStart(4, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
 export function offsetReportDay(dateKey: string, offset: number) {
-  const date = new Date(`${dateKey}T12:00:00`);
-  date.setDate(date.getDate() + offset);
-  return reportDayKey(date);
+  const date = new Date(dateKey);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
 }
 
 export function reportRange(period: ReportPeriod, today: string): ReportRange {
@@ -23,6 +24,10 @@ export function reportRange(period: ReportPeriod, today: string): ReportRange {
 
 export function isInReportRange(date: string, range: ReportRange) {
   return date >= range.from && date <= range.to;
+}
+
+export function daysInReportRange({ from, to }: ReportRange) {
+  return (Date.parse(to) - Date.parse(from)) / 86_400_000 + 1;
 }
 
 export function reportRangeLabel(range: ReportRange) {

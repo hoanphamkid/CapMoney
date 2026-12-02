@@ -22,6 +22,18 @@ npm run build
 npm test
 ```
 
+## Admin account
+
+Create an admin for the MongoDB database used by the app:
+
+```powershell
+npm run admin:create -- admin@example.com
+```
+
+The command uses `MONGO_URI` from the environment or `.env`. With the persistent local database, run the command before starting `npm run dev`. The command generates and displays a password once. To supply a password, set `CAPMONEY_ADMIN_PASSWORD` in the command environment.
+
+Sign in with the admin account to open `/admin`. The **Quản trị** tab in the bottom navigation opens the same page. Search by name or email, select a user, and filter their expenses by date. The totals show posted spending by currency. The expense list also identifies planned and cancelled entries.
+
 ## Device backups
 
 Open **Đồng bộ** on the calendar screen, or **Cài đặt → Đồng bộ & bản sao**. Both devices must use the same website/API and sign in to the same server account. A phone cannot reach the laptop API through the phone's `localhost`; use a shared deployment or a frontend exposed on the same LAN with `/api` proxied to the backend.

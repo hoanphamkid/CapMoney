@@ -7,9 +7,11 @@ import { createApp } from '../app.js';
 import { env } from '../config/env.js';
 import { logger } from '../middleware/error.js';
 import { ProfileModel } from '../models/Profile.js';
+import { TransactionModel } from '../models/Transaction.js';
 import { UserModel } from '../models/User.js';
 import * as mailService from '../services/mailService.js';
 import { signAccessToken } from '../utils/jwt.js';
+import { hashPassword } from '../utils/password.js';
 
 const app = createApp();
 let database: MongoMemoryServer;
@@ -45,13 +47,13 @@ describe('registration', () => {
   it('creates the account and signs in even when the verification email cannot be sent', async () => {
     const sendMail = vi.spyOn(mailService, 'sendMail').mockRejectedValueOnce(new Error('read-only file system'));
     const client = request.agent(app);
-    const input = { name: 'New account', email: 'registration@example.test', password: 'test-password' };
+    const input = { name: 'New account', email: 'registration@example.test', password: 'test-password', role: 'admin' };
     const result = await client.post('/api/auth/register').send(input);
 
     expect(sendMail).toHaveBeenCalledWith(expect.objectContaining({ to: input.email }));
     expect(result.status).toBe(201);
     expect(result.body.message).toBe('Tạo tài khoản thành công.');
-    expect(result.body.user).toMatchObject({ email: input.email, emailVerified: false });
+    expect(result.body.user).toMatchObject({ email: input.email, emailVerified: false, role: 'user' });
     const account = await client.get('/api/auth/me');
     expect(account.status).toBe(200);
     expect(account.body.user.id).toBe(result.body.user.id);
@@ -69,6 +71,63 @@ describe('registration', () => {
     expect(results.map(result => result.status).sort()).toEqual([201, 409]);
     expect(results.find(result => result.status === 409)?.body.error.code).toBe('EMAIL_EXISTS');
     expect(await UserModel.countDocuments({ email: input.email })).toBe(1);
+  });
+});
+
+describe('admin expense access', () => {
+  it('requires the current database role and returns paged expenses for the selected user only', async () => {
+    const expensePath = `/api/admin/users/${ownerId}/expenses`;
+    const staleAdminCookie = `capmoney_access=${signAccessToken({ sub: ownerId, role: 'admin' })}`;
+    expect((await request(app).get('/api/admin/users')).status).toBe(401);
+    expect((await request(app).get('/api/admin/users').set('Cookie', staleAdminCookie)).status).toBe(403);
+    expect((await request(app).get(expensePath).set('Cookie', otherCookie)).status).toBe(403);
+
+    const adminEmail = 'admin@example.test';
+    const adminPassword = 'test-admin-password';
+    const admin = await UserModel.create({ email: adminEmail, name: 'Admin', role: 'admin', passwordHash: await hashPassword(adminPassword) });
+    const client = request.agent(app);
+    const login = await client.post('/api/auth/login').send({ email: adminEmail, password: adminPassword });
+    expect(login.body.user).toMatchObject({ role: 'admin' });
+
+    const directory = await client.get('/api/admin/users').query({ q: 'owner@example.test' });
+    expect(directory.status).toBe(200);
+    expect(directory.headers['cache-control']).toBe('no-store');
+    expect(directory.body.users).toEqual([{ id: ownerId, name: 'Owner', email: 'owner@example.test' }]);
+    expect((await client.get('/api/admin/users').query({ q: '.*' })).body.total).toBe(0);
+
+    const transaction = (userId: string, dateKey: string, key: string, extra = {}) => ({
+      userId, dateKey, transactionDate: new Date(dateKey), idempotencyKey: `admin-test-${key}`, type: 'expense', amountMinor: 10_000,
+      ...extra,
+    });
+    await TransactionModel.insertMany([
+      ...Array.from({ length: 30 }, (_, index) => transaction(ownerId, '2026-08-30', String(index))),
+      transaction(ownerId, '2026-08-31', 'first', { note: 'Đầu kỳ', imageKey: 'private-image' }),
+      transaction(ownerId, '2026-09-01', 'second', { amountMinor: 1250, currency: 'USD' }),
+      transaction(ownerId, '2026-09-01', 'planned', { amountMinor: 99_000, status: 'planned' }),
+      transaction(ownerId, '2026-09-01', 'income', { type: 'income' }),
+      transaction(otherId, '2026-09-01', 'other-user'),
+    ]);
+
+    const first = await client.get(expensePath);
+    expect(first.status).toBe(200);
+    expect(first.body.expenses).toHaveLength(30);
+    expect(first.body.total).toBe(33);
+    const second = await client.get(expensePath).query({ page: 2 });
+    expect(second.body.expenses).toHaveLength(3);
+    expect(second.body.total).toBe(33);
+
+    const range = await client.get(expensePath).query({ from: '2026-08-31', to: '2026-09-01' });
+    expect(range.body.total).toBe(3);
+    expect(range.body.expenses.map((row: { dateKey: string }) => row.dateKey)).toEqual(['2026-09-01', '2026-09-01', '2026-08-31']);
+    expect(range.body.expenses.find((row: { note: string }) => row.note === 'Đầu kỳ')).not.toHaveProperty('imageKey');
+    expect(range.body.summary).toEqual([
+      { currency: 'USD', count: 1, spentMinor: 1250 },
+      { currency: 'VND', count: 2, spentMinor: 10_000 },
+    ]);
+    expect((await client.get(expensePath).query({ from: '2026-09-02', to: '2026-09-01' })).status).toBe(400);
+
+    await UserModel.updateOne({ _id: admin._id }, { $set: { role: 'user' } });
+    expect((await client.get(expensePath)).status).toBe(403);
   });
 });
 

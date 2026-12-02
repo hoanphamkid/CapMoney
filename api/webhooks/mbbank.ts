@@ -8,7 +8,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import mongoose from 'mongoose';
 import { BankWebhookError, bankCategory, bankWalletId, parseBankTransactions, verifyBankWebhook } from '../utils/bankWebhook.js';
-import { sendBankNotifications } from '../../backend/src/services/bankNotificationService.js';
+import { pushConfiguration, sendBankNotifications } from '../../backend/src/services/bankNotificationService.js';
 import { settleProFromBankDelivery } from '../../backend/src/services/proPaymentSettlement.js';
 
 // ─── Mongoose models (inline to keep this file self-contained) ─────────────
@@ -75,7 +75,7 @@ async function connectDB() {
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === 'GET') return res.status(200).json({
     status: 'ok', service: 'CapMoney MBBank Webhook API',
-    pushConfigured: Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY && process.env.VAPID_SUBJECT),
+    pushConfigured: Boolean(pushConfiguration()),
   });
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'GET, POST');

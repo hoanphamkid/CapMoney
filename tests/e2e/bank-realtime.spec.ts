@@ -148,3 +148,76 @@ test('provides a bank push toggle and explains missing server configuration', as
   await expect(page.getByText('Máy chủ chưa cấu hình thông báo đẩy. Cần thêm bộ khóa VAPID rồi triển khai lại.')).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-checked', 'false');
 });
+
+test('tests the current iPhone subscription and repairs an expired registration', async ({ page }) => {
+  await fixture(page);
+  const publicKey = Buffer.alloc(65, 4).toString('base64url');
+  const originalEndpoint = 'https://web.push.apple.com/old-device';
+  const newEndpoint = 'https://web.push.apple.com/new-device';
+  await page.addInitScript(({ originalEndpoint, newEndpoint }) => {
+    Object.defineProperty(window, 'Notification', { value: { permission: 'granted' } });
+    const makeSubscription = (endpoint: string, applicationServerKey: ArrayBuffer) => ({
+      endpoint, options: { applicationServerKey },
+      toJSON: () => ({ endpoint, keys: { p256dh: 'stub', auth: 'stub' } }),
+      unsubscribe: async () => { subscription = null; return true; },
+    });
+    let subscription: ReturnType<typeof makeSubscription> | null = makeSubscription(originalEndpoint, new Uint8Array(65).fill(4).buffer);
+    const registration = {
+      active: {}, update: async () => {}, getNotifications: async () => [],
+      pushManager: {
+        getSubscription: async () => subscription,
+        subscribe: async ({ applicationServerKey }: { applicationServerKey: Uint8Array<ArrayBuffer> }) => {
+          if (!navigator.userActivation.isActive) throw new Error('Subscribe must run inside the click gesture');
+          subscription = makeSubscription(newEndpoint, applicationServerKey.buffer);
+          return subscription;
+        },
+      },
+    };
+    Object.defineProperty(navigator, 'serviceWorker', { value: {
+      addEventListener() {}, removeEventListener() {},
+      register: async () => registration, getRegistration: async () => registration,
+    } });
+  }, { originalEndpoint, newEndpoint });
+
+  const attempts: string[] = [];
+  const registrations: unknown[] = [];
+  const removed: string[] = [];
+  await page.route('**/api/notifications/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/notifications/config') return route.fulfill({ json: { enabled: true, publicKey } });
+    const body = route.request().postDataJSON();
+    if (path === '/api/notifications/subscription/status') return route.fulfill({ json: { enabled: body.endpoint === originalEndpoint } });
+    if (path === '/api/notifications/test') {
+      attempts.push(body.endpoint);
+      const result = attempts.length === 1 ? { outcome: 'vapid-rejected', status: 403, reason: 'BadJwtToken' }
+        : attempts.length === 2 ? { outcome: 'expired', status: 410 } : { outcome: 'sent' };
+      return route.fulfill({ json: result });
+    }
+    if (route.request().method() === 'DELETE') {
+      removed.push(body.endpoint);
+      return route.fulfill({ status: 204 });
+    }
+    registrations.push(body);
+    return route.fulfill({ status: 201, json: { enabled: true } });
+  });
+
+  await page.goto('/app/settings?section=notifications');
+  const toggle = page.getByRole('switch', { name: 'Thông báo tiền vào và tiền ra MB Bank' });
+  const testPush = page.getByRole('button', { name: 'Gửi thử trên thiết bị này' });
+  await expect(toggle).toBeChecked();
+  await testPush.click();
+  await expect(page.getByRole('alert')).toContainText('BadJwtToken');
+  await expect(toggle).toBeChecked();
+  await testPush.click();
+  await expect(page.getByRole('alert')).toContainText('Đăng ký thông báo của thiết bị không còn hiệu lực');
+  await expect(toggle).not.toBeChecked();
+  await expect(testPush).toBeDisabled();
+  expect(removed).toEqual([originalEndpoint]);
+
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  expect(registrations).toEqual([expect.objectContaining({ endpoint: newEndpoint, vapidPublicKey: publicKey })]);
+  await testPush.click();
+  await expect(page.getByText('Dịch vụ thông báo đã chấp nhận gửi thử.')).toBeVisible();
+  expect(attempts).toEqual([originalEndpoint, originalEndpoint, newEndpoint]);
+});

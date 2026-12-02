@@ -18,9 +18,11 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
   const submit = async (values: FormValues) => {
     setError(''); setSuccess('');
     try {
-      if (isLogin) await login({ email: values.email, password: values.password, remember: values.remember });
-      else await register({ name: values.name, email: values.email, password: values.password });
-      navigate((location.state as { from?: string } | null)?.from ?? '/app', { replace: true });
+      const user = isLogin
+        ? await login({ email: values.email, password: values.password, remember: values.remember })
+        : await register({ name: values.name, email: values.email, password: values.password });
+      const destination = user.role === 'admin' ? '/admin' : (location.state as { from?: string } | null)?.from ?? '/app';
+      navigate(destination, { replace: true });
     } catch (caught) { setError(caught instanceof ApiError ? caught.message : 'Không thể kết nối. Vui lòng thử lại.'); }
   };
 

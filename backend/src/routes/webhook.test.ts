@@ -191,9 +191,9 @@ for (const [name, post] of [
         expect((await request(app).post('/api/notifications/subscription').set('Cookie', cookie).send({ ...subscription, userId: other })).status).toBe(201);
         expect((await request(app).post('/api/notifications/subscription/status').set('Cookie', otherCookie).send({ endpoint })).body.enabled).toBe(false);
         expect((await request(app).delete('/api/notifications/subscription').set('Cookie', otherCookie).send({ endpoint })).status).toBe(204);
-        const testNotification = await request(app).post('/api/notifications/test').set('Cookie', cookie);
+        const testNotification = await request(app).post('/api/notifications/test').set('Cookie', cookie).send({ endpoint });
         expect(testNotification.status).toBe(200);
-        expect(testNotification.body).toMatchObject({ sent: 1, removed: 0, failed: 0, configured: true });
+        expect(testNotification.body).toMatchObject({ outcome: 'sent' });
         send.mockClear();
         const transactionIds: string[] = [];
         for (const direction of ['in', 'out']) {
@@ -242,6 +242,58 @@ for (const [name, post] of [
     });
   });
 }
+
+describe('device Web Push', () => {
+  it('reports the Apple failure for the selected device and keeps other subscriptions', async () => {
+    const keys = webPush.generateVAPIDKeys();
+    const newKeys = webPush.generateVAPIDKeys();
+    Object.assign(process.env, { VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'mailto:push@example.test' });
+    const cookie = `capmoney_access=${signAccessToken({ sub: owner, role: 'user' })}`;
+    const otherCookie = `capmoney_access=${signAccessToken({ sub: other, role: 'user' })}`;
+    const safari = 'https://web.push.apple.com/current-device';
+    const chrome = 'https://fcm.googleapis.com/fcm/send/another-device';
+    const register = (endpoint: string, publicKey = keys.publicKey) => request(app).post('/api/notifications/subscription').set('Cookie', cookie)
+      .send({ endpoint, keys: { p256dh: 'A'.repeat(87), auth: 'B'.repeat(22) }, vapidPublicKey: publicKey });
+    const test = (endpoint: string, session = cookie) => request(app).post('/api/notifications/test').set('Cookie', session).send({ endpoint });
+    const status = (endpoint: string) => request(app).post('/api/notifications/subscription/status').set('Cookie', cookie).send({ endpoint });
+    const send = vi.mocked(webPush.sendNotification).mockReset();
+    try {
+      expect((await register(safari, newKeys.publicKey)).status).toBe(409);
+      expect((await register(safari)).status).toBe(201);
+      expect((await register(chrome)).status).toBe(201);
+      expect((await test(safari, otherCookie)).body.outcome).toBe('not-registered');
+      expect(send).not.toHaveBeenCalled();
+
+      send.mockRejectedValueOnce({ statusCode: 403, body: '{"reason":"BadJwtToken"}' });
+      expect((await test(safari)).body).toEqual({ outcome: 'vapid-rejected', status: 403, reason: 'BadJwtToken' });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0][0].endpoint).toBe(safari);
+      expect((await status(safari)).body.enabled).toBe(true);
+
+      send.mockRejectedValueOnce({ statusCode: 403, body: '{"reason":"VapidPkHashMismatch"}' });
+      expect((await test(safari)).body.outcome).toBe('key-mismatch');
+      Object.assign(process.env, { VAPID_PUBLIC_KEY: newKeys.publicKey, VAPID_PRIVATE_KEY: newKeys.privateKey });
+      expect((await status(safari)).body.enabled).toBe(false);
+      expect((await test(safari)).body.outcome).toBe('key-mismatch');
+      expect(send).toHaveBeenCalledTimes(2);
+
+      expect((await register(safari, newKeys.publicKey)).status).toBe(201);
+      send.mockRejectedValueOnce({ statusCode: 410 });
+      expect((await test(safari)).body.outcome).toBe('expired');
+      expect((await test(safari)).body.outcome).toBe('not-registered');
+      expect(await mongoose.connection.db!.collection('pushsubscriptions').findOne({ _id: subscriptionId(chrome) as any })).not.toBeNull();
+
+      process.env.VAPID_PRIVATE_KEY = keys.privateKey;
+      expect((await request(app).get('/api/notifications/config')).body).toEqual({ enabled: false, publicKey: null });
+      process.env.VAPID_PRIVATE_KEY = newKeys.privateKey;
+      process.env.VAPID_SUBJECT = 'https://localhost';
+      expect((await request(app).get('/api/notifications/config')).body.enabled).toBe(false);
+    } finally {
+      Object.assign(process.env, { VAPID_PUBLIC_KEY: keys.publicKey, VAPID_PRIVATE_KEY: keys.privateKey, VAPID_SUBJECT: 'mailto:push@example.test' });
+      send.mockReset();
+    }
+  });
+});
 
 describe('bank realtime stream', () => {
   it('requires a session and streams only this user bank inserts from standalone webhooks', async () => {

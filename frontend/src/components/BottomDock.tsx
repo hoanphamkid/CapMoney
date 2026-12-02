@@ -1,18 +1,22 @@
-import { HandCoins, Home, PieChart, UserRound } from 'lucide-react';
+import { HandCoins, Home, PieChart, ShieldCheck, UserRound } from 'lucide-react';
 import { useState, type CSSProperties, type MouseEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import { useAuth } from '../contexts/AuthContext';
 import './bottom-dock.css';
 
-const dockItems = [
+const personalTabs = [
   { label: 'Trang chủ', icon: Home, to: '/app', matchPaths: ['/app', '/app/calendar'] },
   { label: 'Thống kê', icon: PieChart, to: '/app/dashboard', matchPaths: ['/app/dashboard'] },
   { label: 'Vay & cho mượn', icon: HandCoins, to: '/app/loans', matchPaths: ['/app/loans', '/app/transactions'] },
   { label: 'Cá nhân', icon: UserRound, to: '/app/settings', matchPaths: ['/app/settings'] },
 ];
+const adminTab = { label: 'Quản trị', icon: ShieldCheck, to: '/admin', matchPaths: ['/admin'] };
 
 export function BottomDock() {
   const { pathname } = useLocation();
-  const activeIndex = dockItems.findIndex(item => item.matchPaths.includes(pathname));
+  const { user } = useAuth();
+  const dockItems = user?.role === 'admin' ? [...personalTabs, adminTab] : personalTabs;
+  const activeIndex = dockItems.findIndex(item => item.matchPaths.includes(pathname.toLowerCase().replace(/\/$/, '')));
   const [reach, setReach] = useState<{ index: number; sequence: number } | null>(null);
 
   function reachTab(event: MouseEvent<HTMLAnchorElement>, index: number) {
@@ -33,7 +37,9 @@ export function BottomDock() {
           <Link key={to} to={to} className={`cm-dock-item${index === activeIndex ? ' active' : ''}`}
             aria-label={label} aria-current={index === activeIndex ? 'page' : undefined} title={label}
             onClick={event => reachTab(event, index)}>
-            <Icon size={21} />
+            {to === adminTab.to ? (
+              <span className="cm-dock-admin-tab" aria-hidden="true"><Icon size={19} /> <small>{label}</small></span>
+            ) : <Icon size={21} aria-hidden="true" />}
           </Link>
         ))}
         {reach && <span className="cm-dock-tongue" key={reach.sequence} aria-hidden="true"

@@ -1,0 +1,93 @@
+import { Router } from 'express';
+import { Types } from 'mongoose';
+import { z } from 'zod';
+import { requireAdmin, requireAuth } from '../middleware/auth.js';
+import { AppError } from '../middleware/error.js';
+import { TransactionModel } from '../models/Transaction.js';
+import { UserModel } from '../models/User.js';
+import { readPrivateImage } from '../services/storageService.js';
+
+const pageNumber = z.coerce.number().int().min(1).max(1_000_000).default(1);
+const userSearch = z.object({ q: z.string().trim().max(100).default(''), page: pageNumber });
+const expenseSearch = z.object({
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
+  page: pageNumber,
+}).refine(({ from, to }) => !from || !to || from <= to, { message: 'Ngày kết thúc phải từ ngày bắt đầu trở đi.' });
+const objectId = z.string().regex(/^[a-f\d]{24}$/i);
+const userPageSize = 20;
+const expensePageSize = 30;
+
+type UserIdentity = { _id: Types.ObjectId; name: string; email: string };
+type ExpenseSummary = { currency: string; count: number; spentMinor: number };
+
+function publicIdentity({ _id, name, email }: UserIdentity) {
+  return { id: String(_id), name, email };
+}
+
+export const adminRouter = Router();
+adminRouter.use((_request, response, next) => { response.set('Cache-Control', 'no-store'); next(); });
+adminRouter.use(requireAuth, requireAdmin);
+
+adminRouter.get('/users', async (request, response) => {
+  const { q, page } = userSearch.parse(request.query);
+  const literal = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  const filter = q ? { $or: [{ name: literal }, { email: literal }] } : {};
+  const [users, total] = await Promise.all([
+    UserModel.find(filter).select('name email').sort({ name: 1, _id: 1 })
+      .skip((page - 1) * userPageSize).limit(userPageSize).lean(),
+    UserModel.countDocuments(filter),
+  ]);
+  response.json({ users: users.map(publicIdentity), total, pageSize: userPageSize });
+});
+
+adminRouter.get('/users/:userId/expenses', async (request, response) => {
+  const userId = new Types.ObjectId(objectId.parse(request.params.userId));
+  const { from, to, page } = expenseSearch.parse(request.query);
+  const user = await UserModel.findById(userId).select('name email').lean();
+  if (!user) throw new AppError(404, 'Không tìm thấy người dùng', 'USER_NOT_FOUND');
+
+  const filter = {
+    userId,
+    type: 'expense',
+    ...((from || to) && { dateKey: { ...(from && { $gte: from }), ...(to && { $lte: to }) } }),
+  };
+  const [rows, summary] = await Promise.all([
+    TransactionModel.find(filter).select('dateKey transactionTime note categoryId amountMinor currency status imageKey externalImageUrl')
+      .sort({ dateKey: -1, transactionTime: -1, _id: -1 }).skip((page - 1) * expensePageSize).limit(expensePageSize).lean(),
+    TransactionModel.aggregate<ExpenseSummary>([
+      { $match: filter },
+      { $group: {
+        _id: { $ifNull: ['$currency', 'VND'] },
+        count: { $sum: 1 },
+        spentMinor: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$status', 'posted'] }, 'posted'] }, '$amountMinor', 0] } },
+      } },
+      { $sort: { _id: 1 } },
+      { $project: { _id: 0, currency: '$_id', count: 1, spentMinor: 1 } },
+    ]),
+  ]);
+  response.json({
+    user: publicIdentity(user),
+    expenses: rows.map(({ _id, dateKey, transactionTime, note, categoryId, amountMinor, currency, status, imageKey, externalImageUrl }) => ({
+      id: String(_id), dateKey, transactionTime, note: note ?? '', categoryId: categoryId ?? 'other',
+      amountMinor, currency: currency ?? 'VND', status: status ?? 'posted',
+      receipt: imageKey ? { path: `/admin/users/${userId}/expenses/${_id}/image` }
+        : externalImageUrl && /^https?:\/\//i.test(externalImageUrl) ? { url: externalImageUrl } : null,
+    })),
+    summary,
+    total: summary.reduce((total, entry) => total + entry.count, 0),
+    pageSize: expensePageSize,
+  });
+});
+
+adminRouter.get('/users/:userId/expenses/:expenseId/image', async (request, response) => {
+  const userId = objectId.parse(request.params.userId);
+  const expenseId = objectId.parse(request.params.expenseId);
+  const expense = await TransactionModel.findOne({ _id: expenseId, userId, type: 'expense' })
+    .select('imageKey imageMimeType').lean();
+  if (!expense?.imageKey) throw new AppError(404, 'Không tìm thấy ảnh giao dịch', 'IMAGE_NOT_FOUND');
+
+  const image = await readPrivateImage(expense.imageKey);
+  response.set('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+  response.type(expense.imageMimeType ?? 'image/jpeg').send(image);
+});

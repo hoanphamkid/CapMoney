@@ -13,6 +13,7 @@ import { backupsRouter } from './routes/backups.js';
 import { notificationsRouter } from './routes/notifications.js';
 import { realtimeRouter } from './routes/realtime.js';
 import { loansRouter } from './routes/loans.js';
+import { adminRouter } from './routes/admin.js';
 import { isProCheckoutConfigured } from './controllers/proPayments.js';
 import { errorHandler, logger, notFound } from './middleware/error.js';
 
@@ -37,6 +38,7 @@ export function createApp() {
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/realtime', realtimeRouter);
   app.use('/api/loans', loansRouter);
+  app.use('/api/admin', adminRouter);
   app.use('/api', financeRouter);
   app.use('/api/calendar', calendarRouter);
   app.use(notFound);

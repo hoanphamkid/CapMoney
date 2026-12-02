@@ -10,6 +10,19 @@
   grid-template-columns: repeat(var(--cm-dock-count), minmax(0, 1fr));
 }
 
+.cm-dock-admin-tab {
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+}
+
+.cm-dock-admin-tab small {
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
 .cm-dock-frog {
   display: grid;
   place-items: center;
