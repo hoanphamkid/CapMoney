@@ -162,8 +162,11 @@
 .loans-form-error { color: var(--loan-borrow); }
 .loans-detail-money { display: grid; gap: 7px; padding: 12px; border-radius: 10px; background: var(--loan-inset); font-size: .8125rem; }
 .loans-detail-money strong { color: var(--loan-accent); font-size: 1.55rem; }
+.loans-detail-money .loans-principal-value { font-size: clamp(1.7rem, 7vw, 2.1rem); line-height: 1.15; }
+.loans-detail-balances { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-block: 3px 2px; color: var(--loan-muted); }
+.loans-detail-balances span { display: grid; align-content: start; gap: 3px; }
+.loans-detail-balances strong { color: var(--loan-text); font-size: .95rem; }
 .loans-detail-money progress { width: 100%; height: 7px; accent-color: var(--loan-accent); }
-.loans-detail-money small { color: var(--loan-muted); }
 .loans-photos {
   display: grid;
   gap: 10px;
@@ -201,10 +204,14 @@
 .loans-photo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .loans-photo-actions > span { width: 100%; }
 .loans-payments { display: grid; gap: 8px; }
-.loans-payments ul { list-style: none; margin: 0; padding: 0; }
-.loans-payments li { display: flex; justify-content: space-between; gap: 9px; padding: 8px 0; border-top: 1px solid var(--loan-line); font-size: .8125rem; }
-.loans-payments li > span { min-width: 0; }
-.loans-payments li small { display: block; margin-top: 3px; color: var(--loan-muted); overflow-wrap: anywhere; }
+.loans-payments > ul { list-style: none; margin: 0; padding: 0; }
+.loans-payments > ul > li { display: grid; gap: 8px; padding: 8px 0; border-top: 1px solid var(--loan-line); font-size: .8125rem; }
+.loans-payment-summary { display: flex; justify-content: space-between; align-items: flex-start; gap: 9px; }
+.loans-payment-summary > span { min-width: 0; }
+.loans-payment-summary small { display: block; margin-top: 3px; color: var(--loan-muted); overflow-wrap: anywhere; }
+.loans-payment-actions { display: grid; justify-items: end; gap: 4px; min-width: 0; text-align: right; }
+.loans-payment-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.loans-payment-buttons button { min-height: 34px; padding: 4px 8px; font-size: .75rem; }
 
 @media (max-width: 350px) {
   .loans-overview, .loans-journal { padding: 10px; }

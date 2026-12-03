@@ -1,9 +1,11 @@
-import { Ban, Cat, Check, Cloud, Crop, Dog, Droplet, Flower2, ImagePlus, Leaf, Moon, MoonStar, Palette, PawPrint, Sparkles, Sun, Trees, Waves, Wind, X } from 'lucide-react';
+import { Ban, Check, Cloud, CloudFog, CloudRain, Crop, Droplet, Flower2, ImagePlus, Leaf, Moon, MoonStar, Palette, PawPrint, Rainbow, Snowflake, Sparkles, Sun, Trees, Waves, Wind, X } from 'lucide-react';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { HOME_THEMES, MAX_WALLPAPER_BLUR, resolveColorMode, themePalette, themeVariables, WALLPAPER_FILTERS, wallpaperFilter, type Wallpaper } from '../constants/appearance';
+import { HOME_THEMES, MAX_WALLPAPER_BLUR, resolveColorMode, themePalette, themeVariables, WALKING_PETS, WALLPAPER_FILTERS, WEATHER_EFFECTS, wallpaperFilter, type Wallpaper } from '../constants/appearance';
 import { useAppTheme } from '../contexts/ThemeContext';
 import { encodeWallpaper } from '../services/wallpaperImage';
 import { ImageCropModal } from './ImageCropModal';
+import { PetFigure } from './WalkingPets';
+import { WeatherScene } from './WeatherScene';
 import './home-themes.css';
 
 export const SLEEPY_CAT_IMAGE = '/sleepy-cat-theme.png';
@@ -19,12 +21,55 @@ const modes = [
   { id: 'theme', label: 'Theo chủ đề', icon: Palette },
 ] as const;
 
-const petOptions = [
-  { id: 'cat', label: 'Mèo', icon: Cat },
-  { id: 'dog', label: 'Cún', icon: Dog },
-  { id: 'both', label: 'Cả hai', icon: PawPrint },
+const petPresets = [
+  { id: 'both', label: 'Mèo và cún', icon: PawPrint },
+  { id: 'all', label: 'Cả đàn', icon: PawPrint },
   { id: 'off', label: 'Tắt', icon: Ban },
 ] as const;
+
+const weatherIcons = {
+  clouds: Cloud, snow: Snowflake, sun: Sun, rain: CloudRain, fog: CloudFog,
+  stars: MoonStar, leaves: Leaf, rainbow: Rainbow, off: Ban,
+};
+
+function AppearanceEffects() {
+  const { walkingPets, setWalkingPets, weather, setWeather } = useAppTheme();
+  return (
+    <div className="cm-appearance-motion">
+      <div className="cm-appearance-effect-group" role="group" aria-labelledby="cm-appearance-pets-label">
+        <span id="cm-appearance-pets-label">Thú cưng đi dạo</span>
+        <div className="cm-appearance-pet-options">
+          {WALKING_PETS.map(({ id, label }) => (
+            <button key={id} type="button" aria-pressed={walkingPets === id} onClick={() => setWalkingPets(id)}>
+              <span className="cm-pet-preview" data-pet={id} aria-hidden="true"><PetFigure /></span>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="cm-appearance-pet-presets">
+          {petPresets.map(({ id, label, icon: Icon }) => (
+            <button key={id} type="button" aria-pressed={walkingPets === id} onClick={() => setWalkingPets(id)}>
+              <Icon size={15} aria-hidden="true" /> {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="cm-appearance-effect-group" role="group" aria-labelledby="cm-appearance-weather-label">
+        <span id="cm-appearance-weather-label">Thời tiết và hiệu ứng</span>
+        <div className="cm-appearance-weather-options">
+          {WEATHER_EFFECTS.map(({ id, label }) => {
+            const Icon = weatherIcons[id];
+            return <button key={id} type="button" aria-pressed={weather === id} onClick={() => setWeather(id)}>
+              <Icon size={16} aria-hidden="true" /> {label}
+            </button>;
+          })}
+        </div>
+        {weather !== 'off' && <WeatherScene effect={weather} preview />}
+      </div>
+      <p className="cm-appearance-motion-note">Thiết bị đang bật chế độ giảm chuyển động.</p>
+    </div>
+  );
+}
 
 export function AppearanceModeControls() {
   const { mode, setMode } = useAppTheme();
@@ -38,7 +83,7 @@ export function AppearanceModeControls() {
 }
 
 export function HomeThemePicker({ onClose }: { onClose: () => void }) {
-  const { theme, mode, wallpaper, walkingPets, setTheme, setWallpaper, setWalkingPets } = useAppTheme();
+  const { theme, mode, wallpaper, setTheme, setWallpaper } = useAppTheme();
   const [tab, setTab] = useState<'palette' | 'wallpaper' | 'motion'>('palette');
   const [draft, setDraft] = useState<Wallpaper | null>(wallpaper);
   const [cropFile, setCropFile] = useState<File | null>(null);
@@ -192,19 +237,7 @@ export function HomeThemePicker({ onClose }: { onClose: () => void }) {
             {notice && <p role="status">{notice}</p>}
             <p>Ảnh nền được lưu trên thiết bị này.</p>
           </section>
-        ) : (
-          <div className="cm-appearance-motion" role="group" aria-labelledby="cm-appearance-pets-label">
-            <span id="cm-appearance-pets-label">Thú cưng đi dạo</span>
-            <div className="cm-appearance-pet-options">
-              {petOptions.map(({ id, label, icon: Icon }) => (
-                <button key={id} type="button" aria-pressed={walkingPets === id} onClick={() => setWalkingPets(id)}>
-                  <Icon size={20} aria-hidden="true" /> {label}
-                </button>
-              ))}
-            </div>
-            <p className="cm-appearance-motion-note">Thiết bị đang bật chế độ giảm chuyển động.</p>
-          </div>
-        )}
+        ) : <AppearanceEffects />}
         <footer className="cm-home-theme-footer"><button className="cm-home-theme-done" type="button" onClick={close}>Xong</button></footer>
       </div>
       {cropFile && <ImageCropModal file={cropFile} wallpaperAspectRatio={aspectRatio}

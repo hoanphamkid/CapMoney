@@ -2,8 +2,7 @@ import { ApiError, authenticatedRequest, clearLocalAccountCache, readLocalBackup
 import { APPEARANCE_RESTORED } from '../constants/appearance';
 
 export const PREFERENCE_KEYS = [
-  'capmoney_budget_v1', 'capmoney_savings_jar_v1', 'capmoney_debts_v1', 'capmoney_subscriptions_v1',
-  'capmoney_challenge30_v1', 'capmoney-theme', 'capmoney-remind-record', 'capmoney-remind-bill',
+  'capmoney_debts_v1', 'capmoney_subscriptions_v1', 'capmoney-theme', 'capmoney-remind-record', 'capmoney-remind-bill',
   'capmoney_work_pay_v1',
 ] as const;
 type Preferences = Record<string, string | null>;

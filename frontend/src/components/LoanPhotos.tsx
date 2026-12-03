@@ -1,6 +1,6 @@
 import { ImagePlus, Trash2, X } from 'lucide-react';
 import { useRef, useState, type ChangeEvent } from 'react';
-import { encodeLoanPhoto, loansApi, MAX_LOAN_PHOTOS, type Loan } from '../services/loansApi';
+import { countLoanPhotos, encodeLoanPhoto, loansApi, MAX_LOAN_PHOTOS, MAX_PAYMENT_JPEG_LENGTH, type Loan, type LoanPhoto } from '../services/loansApi';
 
 export function LoanPhotos({ loan, onChange, onBusy }: {
   loan: Loan;
@@ -11,17 +11,14 @@ export function LoanPhotos({ loan, onChange, onBusy }: {
   const pending = useRef(false);
   const [progress, setProgress] = useState('');
   const [error, setError] = useState('');
-  const [viewingId, setViewingId] = useState<string | null>(null);
-  const [confirmRemove, setConfirmRemove] = useState(false);
   const photos = loan.photos ?? [];
-  const imageIndex = photos.findIndex(photo => photo.id === viewingId);
-  const viewing = photos[imageIndex];
+  const photoCount = countLoanPhotos(loan);
 
   async function upload(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = '';
     if (!files.length || pending.current) return;
-    const available = MAX_LOAN_PHOTOS - photos.length;
+    const available = MAX_LOAN_PHOTOS - photoCount;
     if (files.length > available) {
       setError(`Bạn có thể thêm tối đa ${available} ảnh nữa.`);
       setProgress('');
@@ -60,8 +57,6 @@ export function LoanPhotos({ loan, onChange, onBusy }: {
     try {
       const result = await loansApi.removePhoto(loan.id, photoId);
       onChange(result.loan);
-      setViewingId(null);
-      setConfirmRemove(false);
       setProgress('Đã xóa ảnh.');
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Chưa xóa được ảnh.');
@@ -74,24 +69,101 @@ export function LoanPhotos({ loan, onChange, onBusy }: {
   return (
     <section className="loans-photos" aria-label="Ảnh đính kèm">
       <div className="loans-photos-head">
-        <h3>Ảnh đính kèm <small>{photos.length}/{MAX_LOAN_PHOTOS}</small></h3>
+        <h3>Ảnh đính kèm <small>{photoCount}/{MAX_LOAN_PHOTOS}</small></h3>
         <input ref={input} type="file" accept="image/*" multiple hidden aria-label="Chọn nhiều ảnh đính kèm" onChange={event => void upload(event)} />
-        <button className="loans-secondary" type="button" disabled={photos.length >= MAX_LOAN_PHOTOS}
+        <button className="loans-secondary" type="button" disabled={photoCount >= MAX_LOAN_PHOTOS}
           onClick={() => input.current?.click()}><ImagePlus size={16} /> Thêm ảnh</button>
       </div>
       {!photos.length && <p className="loans-help">Có thể chọn nhiều ảnh biên nhận hoặc giấy vay trong một lần.</p>}
-      {photos.length > 0 && (
-        <ul className="loans-photo-list">
-          {photos.map((photo, index) => (
-            <li key={photo.id}>
-              <button type="button" aria-label={`Xem ảnh ${index + 1}`} aria-pressed={photo.id === viewingId}
-                onClick={() => { setViewingId(photo.id); setConfirmRemove(false); }}>
-                <img src={photo.url} alt="" loading="lazy" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <LoanPhotoGallery photos={photos} onRemove={photoId => void remove(photoId)} />
+      {progress && <p className="loans-help" role="status">{progress}</p>}
+      {error && <p className="loans-form-error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+export type DraftPaymentPhoto = LoanPhoto & { jpeg?: string };
+
+export function PaymentPhotos({ photos, otherPhotoCount, onChange, onBusy }: {
+  photos: DraftPaymentPhoto[];
+  otherPhotoCount: number;
+  onChange: (photos: DraftPaymentPhoto[]) => void;
+  onBusy: (busy: boolean) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const pending = useRef(false);
+  const [error, setError] = useState('');
+  const [progress, setProgress] = useState('');
+  const available = MAX_LOAN_PHOTOS - otherPhotoCount - photos.length;
+
+  async function choose(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = '';
+    if (!files.length || pending.current) return;
+    if (files.length > available) {
+      setError(`Bạn có thể thêm tối đa ${available} ảnh nữa.`);
+      return;
+    }
+    pending.current = true;
+    onBusy(true);
+    setError('');
+    setProgress('Đang xử lý ảnh…');
+    try {
+      const added: DraftPaymentPhoto[] = [];
+      for (const file of files) {
+        const jpeg = await encodeLoanPhoto(file, MAX_PAYMENT_JPEG_LENGTH);
+        added.push({ id: crypto.randomUUID(), jpeg, url: `data:image/jpeg;base64,${jpeg}` });
+      }
+      onChange([...photos, ...added]);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Chưa xử lý được ảnh.');
+    } finally {
+      setProgress('');
+      onBusy(false);
+      pending.current = false;
+    }
+  }
+
+  return (
+    <section className="loans-photos" aria-label="Ảnh thanh toán">
+      <div className="loans-photos-head">
+        <h3>Ảnh thanh toán <small>{otherPhotoCount + photos.length}/{MAX_LOAN_PHOTOS}</small></h3>
+        <input ref={input} type="file" accept="image/*" multiple hidden aria-label="Chọn ảnh thanh toán" onChange={event => void choose(event)} />
+        <button className="loans-secondary" type="button" disabled={available <= 0}
+          onClick={() => input.current?.click()}><ImagePlus size={16} /> Thêm ảnh</button>
+      </div>
+      <LoanPhotoGallery photos={photos} onRemove={id => {
+        onChange(photos.filter(photo => photo.id !== id));
+        setError('');
+      }} />
+      {progress && <p className="loans-help" role="status">{progress}</p>}
+      {error && <p className="loans-form-error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+export function LoanPhotoGallery({ photos, onRemove }: {
+  photos: LoanPhoto[];
+  onRemove?: (photoId: string) => void;
+}) {
+  const [viewingId, setViewingId] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const imageIndex = photos.findIndex(photo => photo.id === viewingId);
+  const viewing = photos[imageIndex];
+  if (!photos.length) return null;
+
+  return (
+    <>
+      <ul className="loans-photo-list">
+        {photos.map((photo, index) => (
+          <li key={photo.id}>
+            <button type="button" aria-label={`Xem ảnh ${index + 1}`} aria-pressed={photo.id === viewingId}
+              onClick={() => { setViewingId(photo.id); setConfirmRemove(false); }}>
+              <img src={photo.url} alt="" loading="lazy" />
+            </button>
+          </li>
+        ))}
+      </ul>
       {viewing && (
         <div className="loans-photo-viewer">
           <img src={viewing.url} alt={`Ảnh đính kèm ${imageIndex + 1}`} />
@@ -100,19 +172,17 @@ export function LoanPhotos({ loan, onChange, onBusy }: {
               <>
                 <span className="loans-help">Xóa ảnh này?</span>
                 <button className="loans-secondary" type="button" onClick={() => setConfirmRemove(false)}>Giữ ảnh</button>
-                <button className="loans-danger" type="button" onClick={() => void remove(viewing.id)}>Xác nhận xóa ảnh</button>
+                <button className="loans-danger" type="button" onClick={() => onRemove?.(viewing.id)}>Xác nhận xóa ảnh</button>
               </>
             ) : (
               <>
                 <button className="loans-secondary" type="button" onClick={() => setViewingId(null)}><X size={16} /> Đóng ảnh</button>
-                <button className="loans-danger" type="button" onClick={() => setConfirmRemove(true)}><Trash2 size={16} /> Xóa ảnh</button>
+                {onRemove && <button className="loans-danger" type="button" onClick={() => setConfirmRemove(true)}><Trash2 size={16} /> Xóa ảnh</button>}
               </>
             )}
           </div>
         </div>
       )}
-      {progress && <p className="loans-help" role="status">{progress}</p>}
-      {error && <p className="loans-form-error" role="alert">{error}</p>}
-    </section>
+    </>
   );
 }

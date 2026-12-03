@@ -8,6 +8,7 @@ import { CalendarReminderModel } from '../models/CalendarReminder.js';
 import { ProfileModel } from '../models/Profile.js';
 import { UserModel } from '../models/User.js';
 import { LoanModel, loanSnapshot, snapshotLoan } from '../models/Loan.js';
+import { accountToolsSnapshot, captureAccountTools } from '../models/AccountTools.js';
 import { readPrivateImage } from './storageService.js';
 
 export const PREFERENCE_KEYS = [
@@ -42,7 +43,10 @@ export const backupPayloadSchema = z.object({
     source: z.enum(['manual', 'camera', 'webhook_mbbank']).default('manual'),
     status: z.enum(['posted', 'planned', 'cancelled']).default('posted'),
     image: z.string().regex(/^data:image\/(?:jpeg|png|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/).max(12_000_000).optional(),
+    imageOrigin: z.literal('ai').optional(),
     externalImageUrl: z.string().url().max(2000).refine(value => /^https?:\/\//i.test(value), 'Ảnh phải là đường dẫn http(s).').optional(),
+    loanId: z.string().uuid().optional(),
+    loanOperation: z.string().regex(/^(?:principal|(?:addition|payment):[a-f\d-]{36})$/i).optional(),
     createdAt: timestamp,
   })).max(50000),
   reminders: z.array(z.object({
@@ -54,18 +58,28 @@ export const backupPayloadSchema = z.object({
     channels: z.array(z.string().max(40)).max(10).default(['in_app']),
   })).max(10000),
   loans: z.array(loanSnapshot).optional(),
+  tools: accountToolsSnapshot.optional(),
   preferences: preferencesSchema,
 }).superRefine((data, context) => {
   for (const [key, rows] of Object.entries({ wallets: data.wallets, transactions: data.transactions, reminders: data.reminders, loans: data.loans ?? [] })) {
     if (new Set(rows.map(row => row.id)).size !== rows.length) context.addIssue({ code: 'custom', message: 'Mã dữ liệu bị trùng', path: [key] });
   }
   const walletIds = new Set(data.wallets.map(w => w.id));
+  const loanIds = new Set(data.loans?.map(loan => loan.id));
   data.transactions.forEach((tx, index) => {
     if ((tx.walletId && !walletIds.has(tx.walletId)) || (tx.toWalletId && !walletIds.has(tx.toWalletId))) {
       context.addIssue({ code: 'custom', message: 'Không tìm thấy ví của giao dịch', path: ['transactions', index] });
     }
     if (tx.type === 'transfer' && (!tx.walletId || !tx.toWalletId || tx.walletId === tx.toWalletId)) {
       context.addIssue({ code: 'custom', message: 'Chuyển tiền cần hai ví khác nhau', path: ['transactions', index] });
+    }
+    if ((tx.loanId || tx.loanOperation) && (!tx.loanId || !loanIds.has(tx.loanId) || !tx.loanOperation || !tx.walletId || tx.type === 'transfer')) {
+      context.addIssue({ code: 'custom', message: 'Không tìm thấy khoản vay tương ứng của giao dịch ví.', path: ['transactions', index] });
+    }
+  });
+  data.loans?.forEach((loan, index) => {
+    if ((loan.walletId && !walletIds.has(loan.walletId)) || loan.payments.some(payment => payment.walletId && !walletIds.has(payment.walletId))) {
+      context.addIssue({ code: 'custom', message: 'Không tìm thấy ví của khoản vay mượn.', path: ['loans', index] });
     }
   });
 });
@@ -79,6 +93,7 @@ export async function captureAccount(userId: string, preferences: Record<string,
   const transactions = await TransactionModel.find({ userId }).session(session ?? null).lean();
   const reminders = await CalendarReminderModel.find({ userId }).session(session ?? null).lean();
   const loans = await LoanModel.find({ userId }).session(session ?? null).lean();
+  const tools = await captureAccountTools(userId, session);
   if (!user) throw new AppError(404, 'Không tìm thấy tài khoản', 'USER_NOT_FOUND');
   const txs = [];
   for (const tx of transactions) {
@@ -97,6 +112,8 @@ export async function captureAccount(userId: string, preferences: Record<string,
       categoryId: tx.categoryId ?? 'other', type: tx.type, amountMinor: tx.amountMinor, currency: tx.currency,
       note: tx.note ?? '', dateKey: tx.dateKey, transactionTime: tx.transactionTime || undefined,
       source: tx.source, status: tx.status, image, createdAt: tx.createdAt?.toISOString(),
+      imageOrigin: image ? tx.imageOrigin : undefined,
+      loanId: tx.loanId ?? undefined, loanOperation: tx.loanOperation ?? undefined,
       externalImageUrl: tx.externalImageUrl ?? undefined,
     });
   }
@@ -107,6 +124,7 @@ export async function captureAccount(userId: string, preferences: Record<string,
     transactions: txs,
     reminders: reminders.map(r => ({ id: String(r._id), title: r.title, note: r.note ?? '', dateKey: r.dateKey, time: r.time || undefined, kind: r.kind, status: r.status, repeat: r.repeat, channels: r.channels })),
     loans: loans.map(snapshotLoan),
+    tools,
     preferences,
   });
 }

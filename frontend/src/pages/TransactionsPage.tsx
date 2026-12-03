@@ -5,6 +5,7 @@ import { ExpenseCapture } from '../components/ExpenseCapture';
 import { ExpenseDetail } from '../components/ExpenseDetail';
 import { TransferForm, WalletForm } from '../components/WalletForms';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
+import { useTransactionStats } from '../hooks/useTransactionStats';
 import { ApiError, api, type CalendarEvent, type Transaction, type Wallet } from '../services/api';
 import { ALL_CATEGORY_LABELS } from '../constants/categories';
 import './money.css';
@@ -51,6 +52,14 @@ export function TransactionsPage() {
     : period === 'week' ? dateKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6)) : period === 'today' ? todayDate : '';
   const to = period === 'custom' ? customTo : period === 'all' ? '' : todayDate;
   const invalidRange = Boolean(from && to && from > to);
+  const transactionScope = { from, to, walletId: walletId === 'all' ? undefined : walletId };
+  const search = query.trim();
+  const searchCategories = search ? Object.keys(labels).filter(id => normalize(labels[id]).includes(normalize(search))).join(',') : undefined;
+  const stats = useTransactionStats({
+    ...transactionScope, search, searchCategories, searchMode: 'ledger',
+    type: type === 'all' ? undefined : type, review: review === 'all' ? undefined : review,
+    category: category === 'all' ? undefined : category,
+  }, !invalidRange);
   const scope = JSON.stringify([walletId, from, to]);
   const rows = loadedRows?.scope === scope ? loadedRows.transactions : emptyTransactions;
 
@@ -59,7 +68,7 @@ export function TransactionsPage() {
     if (quiet) setRefreshing(true); else setLoading(true);
     const [walletResult, transactionResult] = await Promise.allSettled([
       api.wallets(),
-      invalidRange ? Promise.resolve({ transactions: [] }) : api.transactions({ from, to, walletId: walletId === 'all' ? undefined : walletId }),
+      invalidRange ? Promise.resolve({ transactions: [] }) : api.transactions(transactionScope, { allPages: true }),
     ]);
     if (version !== requestVersion.current) return;
     if (walletResult.status === 'fulfilled') {
@@ -72,6 +81,7 @@ export function TransactionsPage() {
       : walletResult.status === 'rejected' ? 'Không tải được danh sách ví.'
         : transactionResult.status === 'rejected' ? 'Không tải được giao dịch.' : '');
     setLoading(false); setRefreshing(false);
+    if (quiet && !invalidRange) void stats.refetch();
   };
   useAutoRefresh(() => load(true));
   useEffect(() => { void load(); return () => { requestVersion.current++; }; }, [walletId, from, to, invalidRange]);
@@ -92,18 +102,19 @@ export function TransactionsPage() {
     && (!from || row.dateKey >= from) && (!to || row.dateKey <= to)
     && (walletId === 'all' || row.walletId === walletId || row.toWalletId === walletId)), [rows, walletId, from, to, invalidRange]);
   const totalBalance = selectedWallet?.balance ?? wallets.reduce((sum, wallet) => sum + wallet.balance, 0);
-  const reviewCounts = useMemo(() => ({
+  const reviewCounts = stats.data ?? ({
     noPhoto: walletRows.filter(row => row.type !== 'transfer' && !row.imageUrl).length,
     uncategorized: walletRows.filter(row => row.type !== 'transfer' && (!row.categoryId || row.categoryId === 'other')).length,
-  }), [walletRows]);
+  });
   const visibleRows = useMemo(() => walletRows
     .filter(row => review === 'all' || (row.type !== 'transfer' && (review === 'no-photo' ? !row.imageUrl : !row.categoryId || row.categoryId === 'other')))
     .filter(row => type === 'all' || row.type === type)
     .filter(row => category === 'all' || row.categoryId === category)
-    .filter(row => !query.trim() || normalize(`${row.note} ${labels[row.categoryId] ?? ''} ${walletNames.get(row.walletId) ?? ''} ${row.amount}`).includes(normalize(query)))
+    .filter(row => !search || [row.note, labels[row.categoryId] ?? '', walletNames.get(row.walletId) ?? '', String(row.amount)]
+      .some(value => normalize(value).includes(normalize(search))))
     .sort((a, b) => sort === 'highest' ? b.amount - a.amount : sort === 'lowest' ? a.amount - b.amount
       : (sort === 'oldest' ? 1 : -1) * (`${a.dateKey}${a.transactionTime ?? ''}`.localeCompare(`${b.dateKey}${b.transactionTime ?? ''}`))),
-  [walletRows, review, type, category, query, sort, walletNames]);
+  [walletRows, review, type, category, search, sort, walletNames]);
   const groups = useMemo(() => {
     const result = new Map<string, Transaction[]>();
     for (const row of visibleRows) {
@@ -113,7 +124,7 @@ export function TransactionsPage() {
     }
     return result;
   }, [visibleRows]);
-  const totals = visibleRows.reduce((sum, row) => {
+  const totals = stats.data ?? visibleRows.reduce((sum, row) => {
     if (row.type === 'income' || row.type === 'expense') sum[row.type] += row.amount;
     return sum;
   }, { income: 0, expense: 0 });

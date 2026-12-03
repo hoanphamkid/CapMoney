@@ -1,50 +1,8 @@
 import { AlertTriangle, ArrowRight, CalendarDays, Check, ChevronDown, LayoutGrid, Minus, Plus, Sparkles, Sun, Wallet, X } from 'lucide-react';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { Transaction } from '../services/api';
+import { useAccountTool } from '../hooks/useAccountTool';
 import './spending-limit.css';
-
-export type BudgetConfig = {
-  monthlyLimit: number;
-  dailyLimit: number;
-  categoryLimits: Record<string, number>;
-};
-
-const BUDGET_STORAGE_KEY = 'capmoney_budget_v1';
-
-const defaultBudget: BudgetConfig = {
-  monthlyLimit: 5_000_000,
-  dailyLimit: 200_000,
-  categoryLimits: {
-    food: 2_000_000,
-    shopping: 1_000_000,
-    beauty: 750_000,
-    household: 600_000,
-    transport: 500_000,
-    bills: 1_000_000,
-    entertainment: 500_000,
-  },
-};
-
-export function loadBudget(): BudgetConfig {
-  try {
-    const raw = localStorage.getItem(BUDGET_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<BudgetConfig>;
-      return {
-        monthlyLimit: parsed.monthlyLimit ?? defaultBudget.monthlyLimit,
-        dailyLimit: parsed.dailyLimit ?? defaultBudget.dailyLimit,
-        categoryLimits: { ...defaultBudget.categoryLimits, ...(parsed.categoryLimits ?? {}) },
-      };
-    }
-  } catch {
-    // Ignore storage read errors
-  }
-  return defaultBudget;
-}
-
-export function saveBudget(config: BudgetConfig) {
-  localStorage.setItem(BUDGET_STORAGE_KEY, JSON.stringify(config));
-}
 
 const categoryLabels: Record<string, string> = {
   food: 'Ăn uống',
@@ -112,7 +70,7 @@ type SpendingLimitModalProps = {
   todayExpense: number;
   monthExpense: number;
   onClose: () => void;
-  onSaved: (config: BudgetConfig) => void;
+  onSaved: () => void;
 };
 
 export function SpendingLimitModal({
@@ -123,14 +81,26 @@ export function SpendingLimitModal({
   onSaved,
 }: SpendingLimitModalProps) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [initial] = useState(loadBudget);
+  const store = useAccountTool('budget');
+  const [revision, setRevision] = useState(store.revision);
   const [activeSection, setActiveSection] = useState<(typeof budgetSections)[number]['id']>('month');
-  const [numMonthly, setMonthlyLimit] = useState(initial.monthlyLimit);
-  const [numDaily, setDailyLimit] = useState(initial.dailyLimit);
-  const [catLimits, setCatLimits] = useState<Record<string, number>>(initial.categoryLimits);
+  const [numMonthly, setMonthlyLimit] = useState(store.value.monthlyLimit);
+  const [numDaily, setDailyLimit] = useState(store.value.dailyLimit);
+  const [catLimits, setCatLimits] = useState<Record<string, number>>(store.value.categoryLimits);
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null);
   const [saveError, setSaveError] = useState('');
   const [autoNotice, setAutoNotice] = useState('');
+
+  const loadDraft = () => {
+    setMonthlyLimit(store.value.monthlyLimit);
+    setDailyLimit(store.value.dailyLimit);
+    setCatLimits(store.value.categoryLimits);
+    setRevision(store.revision);
+    setSaveError('');
+  };
+  useEffect(() => {
+    if (revision === undefined && store.revision !== undefined) loadDraft();
+  }, [revision, store.revision]);
 
   useEffect(() => {
     const element = dialog.current;
@@ -179,20 +149,20 @@ export function SpendingLimitModal({
     }
   }
 
-  const handleSave = () => {
-    const nextConfig: BudgetConfig = {
+  const handleSave = async () => {
+    const nextConfig = {
       monthlyLimit: numMonthly,
       dailyLimit: numDaily,
       categoryLimits: catLimits,
     };
     try {
-      saveBudget(nextConfig);
-    } catch {
-      setSaveError('Không thể lưu hạn mức trên thiết bị. Vui lòng thử lại.');
+      await store.save(nextConfig, revision);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Không thể lưu hạn mức. Vui lòng thử lại.');
       return;
     }
     dialog.current?.close();
-    onSaved(nextConfig);
+    onSaved();
   };
 
   return (
@@ -331,8 +301,12 @@ export function SpendingLimitModal({
         </div>
 
         <footer className="cm-budget-footer">
-          {saveError && <p role="alert">{saveError}</p>}
-          <button type="button" onClick={handleSave}>
+          {(saveError || store.error) && <p role="alert">{saveError || store.error}</p>}
+          {store.hasLegacy && <button type="button" disabled={store.saving} onClick={() => {
+            void store.importLegacy().then(onSaved).catch(error => setSaveError(error.message));
+          }}>Chuyển hạn mức trên máy vào tài khoản</button>}
+          {revision !== undefined && store.revision !== revision && <button type="button" onClick={loadDraft}>Tải hạn mức mới nhất</button>}
+          <button type="button" disabled={!store.ready || store.saving || revision === undefined || revision !== store.revision} onClick={() => void handleSave()}>
             <Check size={19} aria-hidden="true" /> Lưu hạn mức
           </button>
         </footer>

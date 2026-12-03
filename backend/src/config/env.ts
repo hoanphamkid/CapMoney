@@ -8,6 +8,8 @@ const envSchema = z.object({
   MONGO_URI: z.string().min(1).optional(),
   JWT_SECRET: z.string().min(48, 'JWT_SECRET must be at least 48 characters'),
   LOG_LEVEL: z.string().default('info'),
+  OPENAI_API_KEY: z.string().trim().optional(),
+  OPENAI_IMAGE_MODEL: z.string().trim().default('gpt-image-1-mini'),
   MAIL_TRANSPORT: z.enum(['file', 'smtp']).default('file'),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(587),

@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight, Download, TrendingDown, TrendingUp } from 'l
 import { useMemo, useState, type FormEvent } from 'react';
 import type { Transaction } from '../services/api';
 import { CATEGORY_LABELS as SHARED_CATEGORY_LABELS, INCOME_CATEGORY_LABELS as SHARED_INCOME_CATEGORY_LABELS } from '../constants/categories';
-import { loadBudget } from './SpendingLimitModal';
+import { useAccountTool } from '../hooks/useAccountTool';
 import { daysInReportRange, isInReportRange, offsetReportDay, REPORT_PERIODS, reportRange, reportRangeLabel, type ReportRange, type ReportTimeFilter } from './reportPeriod';
 
 export const CATEGORY_LABELS: Record<string, string> = {
@@ -69,7 +69,7 @@ export function MonthlyReport({
   onFilterChange?: (filter: { flowType: ReportFlowType; categoryId: string }) => void;
 }) {
   const [cursor, setCursor] = useState(() => new Date(`${today.slice(0, 7)}-01T12:00:00`));
-  const budget = useMemo(() => loadBudget(), []);
+  const budget = useAccountTool('budget').value;
   const selectedPeriod = timeFilter && 'days' in timeFilter ? timeFilter : null;
   const customRange = timeFilter && 'from' in timeFilter ? timeFilter : null;
   const rangeReady = rangeStatus === 'ready';

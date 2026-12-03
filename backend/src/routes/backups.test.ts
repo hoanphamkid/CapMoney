@@ -232,4 +232,138 @@ describe('account backup history and restore', () => {
     const rows = (await asOwner(request(app).get('/api/loans'))).body.loans;
     expect(rows.find((row: { id: string }) => row.id === id).photos).toHaveLength(2);
   });
+
+  it('adds principal once and restores edited payment amounts and attachments', async () => {
+    const id = randomUUID();
+    const path = `/api/loans/${id}`;
+    const loan = { id, kind: 'lend', person: 'Dung', amount: 500000, openedOn: '2026-11-10', dueOn: null, note: '' };
+    expect((await asOwner(request(app).post('/api/loans')).send(loan)).status).toBe(201);
+
+    const original = { id: randomUUID(), jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]).toString('base64') };
+    const payment = { id: randomUUID(), amount: 200000, date: '2026-11-12', note: 'Đợt 1' };
+    const first = await asOwner(request(app).post(path + '/payments')).send({ ...payment, addPhotos: [original] });
+    expect(first.status).toBe(201);
+    expect(first.body.loan.payments[0].photos).toEqual([{ id: original.id, url: path + '/photos/' + original.id }]);
+    expect(first.body.loan.photos).toBeUndefined();
+
+    const addition = { id: randomUUID(), amount: 70000 };
+    const additions = await Promise.all(Array.from({ length: 2 }, () => asOwner(request(app).post(path + '/additions')).send(addition)));
+    expect(additions.map(result => result.status).sort()).toEqual([200, 201]);
+    expect(additions.map(result => result.body.loan.amount)).toEqual([570000, 570000]);
+    expect((await asOwner(request(app).patch(path)).send({ ...loan, expectedAmount: 500000 })).body.error.code).toBe('LOAN_AMOUNT_CONFLICT');
+    expect((await request(app).post(path + '/additions').set('Cookie', otherCookie).send(addition)).status).toBe(404);
+
+    const editPath = path + '/payments/' + payment.id;
+    const replacement = { id: randomUUID(), jpeg: Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xd9]).toString('base64') };
+    const details = { amount: 250000, date: '2026-11-14', note: 'Đã sửa', addPhotos: [replacement], removePhotoIds: [original.id] };
+    expect((await request(app).patch(editPath).set('Cookie', otherCookie).send(details)).status).toBe(404);
+    const edited = await asOwner(request(app).patch(editPath)).send(details);
+    expect(edited.status).toBe(200);
+    const recordedPayment = {
+      id: payment.id, amount: 250000, date: '2026-11-14', note: 'Đã sửa',
+      photos: [{ id: replacement.id, url: path + '/photos/' + replacement.id }],
+    };
+    expect(edited.body.loan.payments).toEqual([recordedPayment]);
+    expect((await asOwner(request(app).get(path + '/photos/' + original.id))).status).toBe(404);
+    expect((await request(app).get(recordedPayment.photos[0].url).set('Cookie', otherCookie)).status).toBe(404);
+
+    const backup = await asOwner(request(app).post('/api/backups')).send({ ...mobile, preferences });
+    expect(backup.status).toBe(201);
+    const second = { ...payment, id: randomUUID(), amount: 300000 };
+    expect((await asOwner(request(app).post(path + '/payments')).send(second)).status).toBe(201);
+    expect((await asOwner(request(app).patch(editPath)).send({ ...details, amount: 300000 })).status).toBe(409);
+    expect((await LoanModel.findOne({ userId: owner, entryId: id }).lean())?.paid).toBe(550000);
+    expect((await request(app).delete(editPath).set('Cookie', otherCookie)).status).toBe(404);
+    const removals = await Promise.all(Array.from({ length: 2 }, () => asOwner(request(app).delete(editPath))));
+    for (const removal of removals) {
+      expect(removal.status).toBe(200);
+      expect(removal.body.loan).toMatchObject({ amount: 570000, payments: [second] });
+    }
+    expect((await LoanModel.findOne({ userId: owner, entryId: id }).lean())?.paid).toBe(300000);
+    expect((await asOwner(request(app).get(recordedPayment.photos[0].url))).status).toBe(404);
+
+    const restored = await asOwner(request(app).post(`/api/backups/${backup.body.backup.id}/restore`)).send({ ...laptop, preferences });
+    expect(restored.status).toBe(200);
+    const replay = await asOwner(request(app).post(path + '/additions')).send(addition);
+    expect(replay.body.loan).toMatchObject({ amount: 570000, payments: [recordedPayment] });
+    expect((await asOwner(request(app).get(recordedPayment.photos[0].url))).body.toString('base64')).toBe(replacement.jpeg);
+  });
+
+  it('keeps budget, savings, and challenge settings separate by account and restores their server state', async () => {
+    const values = {
+      budget: { monthlyLimit: 500000, dailyLimit: 50000, categoryLimits: { food: 200000 } },
+      savings: { goalName: 'Quỹ cá nhân', targetAmount: 700000, savedAmount: 10000, history: [] },
+      challenge30: [1, 3],
+    };
+    let challengeRevision = 0;
+    for (const [tool, value] of Object.entries(values)) {
+      const path = '/api/tools/' + tool;
+      const state = await asOwner(request(app).get(path));
+      const { revision } = state.body;
+      const changes = await Promise.all(Array.from({ length: 2 }, () =>
+        asOwner(request(app).put(path)).send({ value, revision, expectedUserId: owner })));
+      expect(changes.map(result => result.status).sort()).toEqual([200, 409]);
+      expect((await request(app).get(path).set('Cookie', otherCookie)).body).toMatchObject({ userId: other, value: null, revision: 0 });
+      expect((await request(app).put(path).set('Cookie', otherCookie).send({ value, revision: 0, expectedUserId: owner })).status).toBe(409);
+      expect((await asOwner(request(app).get(path))).body).toMatchObject({ userId: owner, value, revision: revision + 1 });
+      if (tool === 'challenge30') challengeRevision = revision + 1;
+    }
+    const backup = await asOwner(request(app).post('/api/backups')).send({ ...mobile, preferences });
+    expect(backup.status).toBe(201);
+    expect((await asOwner(request(app).put('/api/tools/challenge30')).send({ value: [5], revision: challengeRevision })).status).toBe(200);
+    expect((await asOwner(request(app).post(`/api/backups/${backup.body.backup.id}/restore`)).send({ ...laptop, preferences })).status).toBe(200);
+    expect((await asOwner(request(app).get('/api/tools/challenge30'))).body).toMatchObject({ value: [1, 3], revision: challengeRevision + 2 });
+  });
+
+  it('posts and edits loan cash flows in selected wallets and remaps their links on restore', async () => {
+    const wallet = await WalletModel.create({ userId: owner, name: 'Ví vay mượn', type: 'cash', balanceMinor: 10_000_000 });
+    const walletId = String(wallet._id);
+    const date = '2026-11-13';
+    const details = { person: 'Lan', openedOn: date, dueOn: null, note: '', walletId };
+    const borrowing = { ...details, id: randomUUID(), kind: 'borrow', amount: 500000 };
+    const lending = { ...details, id: randomUUID(), kind: 'lend', amount: 200000 };
+    for (const loan of [borrowing, lending, borrowing]) {
+      expect((await asOwner(request(app).post('/api/loans')).send(loan)).status).toBe(201);
+    }
+    expect((await WalletModel.findById(walletId).lean())?.balanceMinor).toBe(40_000_000);
+    const repayment = { id: randomUUID(), date, amount: 100000, walletId };
+    const path = `/api/loans/${borrowing.id}/payments`;
+    expect((await asOwner(request(app).post(path)).send(repayment)).status).toBe(201);
+    expect((await asOwner(request(app).patch(`${path}/${repayment.id}`)).send({ date, amount: 150000 })).status).toBe(200);
+    const collection = { ...repayment, id: randomUUID(), amount: 20000 };
+    const collectionsPath = `/api/loans/${lending.id}/payments`;
+    expect((await asOwner(request(app).post(collectionsPath)).send(collection)).status).toBe(201);
+    expect((await WalletModel.findById(walletId).lean())?.balanceMinor).toBe(27_000_000);
+    const rejectedTopUp = await asOwner(request(app).post(`/api/loans/${lending.id}/additions`))
+      .send({ id: randomUUID(), amount: 300000, date, walletId });
+    expect(rejectedTopUp.body.error.code).toBe('INSUFFICIENT_BALANCE');
+    expect((await LoanModel.findOne({ entryId: lending.id }).lean())?.amount).toBe(lending.amount);
+    const linked = await TransactionModel.findOne({ userId: owner, loanId: borrowing.id, loanOperation: 'principal' }).lean();
+    expect(linked).toMatchObject({ type: 'income', amountMinor: 50_000_000, categoryId: 'loan' });
+    expect((await asOwner(request(app).delete('/api/transactions/' + linked!._id))).body.error.code).toBe('LOAN_TRANSACTION');
+
+    const backup = await asOwner(request(app).post('/api/backups')).send({ ...mobile, preferences });
+    expect(backup.status).toBe(201);
+    expect((await asOwner(request(app).post(`/api/backups/${backup.body.backup.id}/restore`)).send({ ...laptop, preferences })).status).toBe(200);
+    const restoredWallet = await WalletModel.findOne({ userId: owner, name: wallet.name }).lean();
+    expect(restoredWallet?.balanceMinor).toBe(27_000_000);
+    const restoredLoan = await LoanModel.findOne({ userId: owner, entryId: borrowing.id }).lean();
+    expect(restoredLoan).toMatchObject({ walletId: String(restoredWallet!._id), payments: [{ walletId: String(restoredWallet!._id), amount: 150000 }] });
+    expect((await asOwner(request(app).patch(`${path}/${repayment.id}`)).send({ date, amount: 100000 })).status).toBe(200);
+    expect((await WalletModel.findById(restoredWallet!._id).lean())?.balanceMinor).toBe(32_000_000);
+
+    expect((await asOwner(request(app).post('/api/transactions')).send({ type: 'expense', amount: 310000, walletId: String(restoredWallet!._id), transactionDate: date })).status).toBe(201);
+    const rejectedRemoval = await asOwner(request(app).delete(`${collectionsPath}/${collection.id}`));
+    expect(rejectedRemoval.body.error.code).toBe('INSUFFICIENT_BALANCE');
+    expect((await LoanModel.findOne({ userId: owner, entryId: lending.id }).lean())?.paid).toBe(20000);
+    expect((await WalletModel.findById(restoredWallet!._id).lean())?.balanceMinor).toBe(1_000_000);
+
+    const removedRepayment = await asOwner(request(app).delete(`${path}/${repayment.id}`));
+    expect(removedRepayment.body.loan).toMatchObject({ amount: borrowing.amount, payments: [] });
+    expect((await WalletModel.findById(restoredWallet!._id).lean())?.balanceMinor).toBe(11_000_000);
+    const removedCollection = await asOwner(request(app).delete(`${collectionsPath}/${collection.id}`));
+    expect(removedCollection.body.loan).toMatchObject({ amount: lending.amount, payments: [] });
+    expect((await WalletModel.findById(restoredWallet!._id).lean())?.balanceMinor).toBe(9_000_000);
+    expect(await TransactionModel.countDocuments({ userId: owner, loanId: { $in: [borrowing.id, lending.id] }, loanOperation: /^payment:/ })).toBe(0);
+  }, 15_000);
 });

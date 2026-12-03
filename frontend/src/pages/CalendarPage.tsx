@@ -30,11 +30,13 @@ import { LookbackModal } from '../components/LookbackModal';
 import { SmartToolkitModal } from '../components/SmartToolkitModal';
 import { WalkingPets } from '../components/WalkingPets';
 import { AccountAvatar } from '../components/AccountAvatar';
-import { loadBudget, SpendingLimitModal, type BudgetConfig } from '../components/SpendingLimitModal';
+import { SpendingLimitModal } from '../components/SpendingLimitModal';
+import { useAccountTool } from '../hooks/useAccountTool';
 import { useAuth } from '../contexts/AuthContext';
 import { useAppTheme } from '../contexts/ThemeContext';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
-import { api, type CalendarEvent, type Transaction } from '../services/api';
+import { useTransactionStats } from '../hooks/useTransactionStats';
+import { api, type CalendarEvent, type Transaction, type Wallet } from '../services/api';
 import { ALL_CATEGORY_LABELS } from '../constants/categories';
 
 const weekdayLabels = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
@@ -69,6 +71,7 @@ export function CalendarPage() {
   const [detailEvent, setDetailEvent] = useState<CalendarEvent | null>(null);
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [wallets, setWallets] = useState<Wallet[]>([]);
   const requestVersion = useRef(0);
   const [loading, setLoading] = useState(true);
 
@@ -81,7 +84,7 @@ export function CalendarPage() {
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
   const [toolkitOpen, setToolkitOpen] = useState(false);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
-  const [budget, setBudget] = useState<BudgetConfig>(() => loadBudget());
+  const budget = useAccountTool('budget').value;
 
   const monthRange = useMemo(() => {
     const year = cursor.getFullYear();
@@ -90,17 +93,26 @@ export function CalendarPage() {
     const last = new Date(year, month + 1, 0);
     return { from: toDateKey(first), to: toDateKey(last), year, month, daysInMonth: last.getDate(), firstWeekdayOffset: (first.getDay() + 6) % 7 };
   }, [cursor]);
+  const scope = { from: monthRange.from, to: monthRange.to };
+  const search = searchQuery.trim().toLowerCase();
+  const searchCategories = search ? Object.keys(categoryNames)
+    .filter(key => categoryNames[key].toLowerCase().includes(search)).join(',') : undefined;
+  const monthStats = useTransactionStats(scope);
+  const searchStats = useTransactionStats({ ...scope, search, searchCategories, searchMode: 'calendar' }, Boolean(search));
+  const visibleStats = search ? searchStats.data : monthStats.data;
 
   const reload = async (quiet = false) => {
     const version = ++requestVersion.current;
     if (!quiet) setLoading(true);
-    try {
-      const txRes = await api.transactions({ from: monthRange.from, to: monthRange.to });
-      if (version !== requestVersion.current) return;
-      setTransactions(txRes.transactions);
-    } finally {
-      if (version === requestVersion.current) setLoading(false);
+    const [txRes, walletRes] = await Promise.allSettled([api.transactions(scope, { allPages: true }), api.wallets()]);
+    if (version !== requestVersion.current) return;
+    if (txRes.status === 'fulfilled') setTransactions(txRes.value.transactions);
+    if (walletRes.status === 'fulfilled') setWallets(walletRes.value.wallets);
+    if (quiet) {
+      void monthStats.refetch();
+      if (search) void searchStats.refetch();
     }
+    setLoading(false);
   };
 
   useAutoRefresh(() => reload(true));
@@ -112,14 +124,14 @@ export function CalendarPage() {
 
   const filteredTransactions = useMemo(() => {
     return transactions.filter(tx => {
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+      if (tx.dateKey < scope.from || tx.dateKey > scope.to) return false;
+      if (search) {
         const cat = (categoryNames[tx.categoryId] ?? tx.categoryId).toLowerCase();
-        if (!tx.note.toLowerCase().includes(q) && !cat.includes(q)) return false;
+        if (!tx.note.toLowerCase().includes(search) && !cat.includes(search)) return false;
       }
       return true;
     });
-  }, [transactions, searchQuery]);
+  }, [transactions, search, scope.from, scope.to]);
 
   const byDay = useMemo(() => {
     const map: Record<string, CalendarEvent[]> = {};
@@ -135,14 +147,18 @@ export function CalendarPage() {
         note: tx.note,
         categoryId: tx.categoryId,
         walletId: tx.walletId,
+        toWalletId: tx.toWalletId,
         imageUrl: tx.imageUrl,
+        imageOrigin: tx.imageOrigin,
+        revision: tx.revision,
+        loanId: tx.loanId,
         status: tx.status,
         source: tx.source || 'transaction',
         transactionTime: tx.transactionTime,
         time: tx.transactionTime,
         createdAt: tx.createdAt,
       };
-      map[tx.dateKey] = [...(map[tx.dateKey] ?? []), ev];
+      (map[tx.dateKey] ??= []).push(ev);
     }
     return map;
   }, [filteredTransactions]);
@@ -150,6 +166,7 @@ export function CalendarPage() {
   const filteredDayKeys = useMemo(() => Object.keys(byDay).sort(), [byDay]);
 
   const totals = useMemo(() => {
+    if (visibleStats) return visibleStats;
     let income = 0;
     let expense = 0;
     for (const tx of filteredTransactions) {
@@ -157,14 +174,18 @@ export function CalendarPage() {
       else if (tx.type === 'expense') expense += tx.amount;
     }
     return { income, expense };
-  }, [filteredTransactions]);
+  }, [filteredTransactions, visibleStats]);
 
   const today = todayKey();
+  const monthExpense = monthStats.data?.expense ?? transactions
+    .filter(tx => tx.type === 'expense' && tx.dateKey >= scope.from && tx.dateKey <= scope.to)
+    .reduce((sum, tx) => sum + tx.amount, 0);
   const todayExpense = useMemo(() => {
+    if (monthStats.data) return monthStats.data.days[today]?.expense ?? 0;
     return transactions
       .filter(tx => tx.dateKey === today && tx.type === 'expense')
       .reduce((sum, tx) => sum + tx.amount, 0);
-  }, [transactions, today]);
+  }, [transactions, today, monthStats.data]);
 
   const activeDaysCount = Object.keys(byDay).length;
   const displayName = user?.name || 'Daryl';
@@ -217,6 +238,10 @@ export function CalendarPage() {
   }, [dayViewDate, byDay]);
 
   const dayViewNet = useMemo(() => {
+    if (dayViewDate && visibleStats) {
+      const { income, expense } = visibleStats.days[dayViewDate] ?? { income: 0, expense: 0 };
+      return { income, expense, net: income - expense };
+    }
     let inc = 0;
     let exp = 0;
     for (const ev of dayViewEvents) {
@@ -224,7 +249,7 @@ export function CalendarPage() {
       else if (ev.kind === 'expense') exp += ev.amount ?? 0;
     }
     return { income: inc, expense: exp, net: inc - exp };
-  }, [dayViewEvents]);
+  }, [dayViewDate, dayViewEvents, visibleStats]);
 
   const isCurrentMonth = cursor.getFullYear() === new Date().getFullYear() && cursor.getMonth() === new Date().getMonth();
   const filteredDayIndex = dayViewDate ? filteredDayKeys.indexOf(dayViewDate) : -1;
@@ -238,10 +263,10 @@ export function CalendarPage() {
     const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     const currentDay = Math.max(1, now.getDate());
     const remainingDays = Math.max(1, daysInMonth - currentDay + 1);
-    const remainingBudget = Math.max(0, budget.monthlyLimit - totals.expense);
+    const remainingBudget = Math.max(0, budget.monthlyLimit - monthExpense);
     const safeDailySpend = Math.round(remainingBudget / remainingDays);
-    const monthPercent = budget.monthlyLimit > 0 ? Math.min(100, Math.round((totals.expense / budget.monthlyLimit) * 100)) : 0;
-    const isOverMonth = budget.monthlyLimit > 0 && totals.expense > budget.monthlyLimit;
+    const monthPercent = budget.monthlyLimit > 0 ? Math.min(100, Math.round((monthExpense / budget.monthlyLimit) * 100)) : 0;
+    const isOverMonth = budget.monthlyLimit > 0 && monthExpense > budget.monthlyLimit;
     const isOverDay = budget.dailyLimit > 0 && todayExpense > budget.dailyLimit;
 
     // Count days within daily budget in the last 7 days
@@ -249,7 +274,8 @@ export function CalendarPage() {
     for (let i = 0; i < 7; i++) {
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
       const k = toDateKey(d);
-      const dayExp = (byDay[k] ?? []).reduce((s, e) => s + (e.kind === 'expense' ? e.amount ?? 0 : 0), 0);
+      const dayExp = monthStats.data ? monthStats.data.days[k]?.expense ?? 0 : transactions.reduce((sum, tx) =>
+        sum + (tx.type === 'expense' && tx.dateKey === k ? tx.amount : 0), 0);
       if (dayExp <= budget.dailyLimit) safeDaysCount++;
     }
 
@@ -260,7 +286,7 @@ export function CalendarPage() {
       isOverDay,
       safeDaysCount,
     };
-  }, [budget, totals.expense, todayExpense, byDay]);
+  }, [budget, monthExpense, todayExpense, monthStats.data, transactions]);
 
   return (
     <div className="cm-home-screen" data-home-theme={homeTheme}>
@@ -504,7 +530,7 @@ export function CalendarPage() {
 
         <div className="cm-budget-home-foot">
           <small>
-            Tháng: {hideAll ? '••••' : `${totals.expense.toLocaleString('vi-VN')}đ`} /{' '}
+            Tháng: {hideAll ? '••••' : `${monthExpense.toLocaleString('vi-VN')}đ`} /{' '}
             {budget.monthlyLimit.toLocaleString('vi-VN')}đ ({budgetMetrics.monthPercent}%)
           </small>
           <small className={budgetMetrics.isOverDay ? 'danger-text' : ''}>
@@ -869,7 +895,7 @@ export function CalendarPage() {
           onClose={() => setCaptureDate(null)}
           onSaved={() => {
             setCaptureDate(null);
-            void reload();
+            void reload(true);
           }}
         />
       )}
@@ -878,10 +904,11 @@ export function CalendarPage() {
       {detailEvent && (
         <ExpenseDetail
           event={detailEvent}
+          wallets={wallets}
           onClose={() => setDetailEvent(null)}
           onChanged={() => {
             setDetailEvent(null);
-            void reload();
+            void reload(true);
           }}
         />
       )}
@@ -900,12 +927,9 @@ export function CalendarPage() {
         <SpendingLimitModal
           transactions={transactions}
           todayExpense={todayExpense}
-          monthExpense={totals.expense}
+          monthExpense={monthExpense}
           onClose={() => setBudgetModalOpen(false)}
-          onSaved={nextConfig => {
-            setBudget(nextConfig);
-            setBudgetModalOpen(false);
-          }}
+          onSaved={() => setBudgetModalOpen(false)}
         />
       )}
 
@@ -914,7 +938,7 @@ export function CalendarPage() {
         <SmartToolkitModal
           transactions={transactions}
           onClose={() => setToolkitOpen(false)}
-          onTransactionAdded={() => void reload()}
+          onTransactionAdded={() => void reload(true)}
         />
       )}
       {themePickerOpen && (

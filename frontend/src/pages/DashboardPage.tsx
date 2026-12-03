@@ -6,6 +6,7 @@ import { ExpenseDetail } from '../components/ExpenseDetail';
 import { CATEGORY_LABELS, INCOME_CATEGORY_LABELS, MonthlyReport, type ReportFlowType } from '../components/MonthlyReport';
 import { isInReportRange, reportDayKey, reportRange, reportRangeLabel, type ReportRange, type ReportTimeFilter } from '../components/reportPeriod';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
+import { useTransactionStats } from '../hooks/useTransactionStats';
 import { api, type CalendarEvent, type Transaction, type Wallet } from '../services/api';
 import './dashboard.css';
 
@@ -26,6 +27,9 @@ export function DashboardPage() {
   const [rangeResult, setRangeResult] = useState<{ range: ReportRange; transactions: Transaction[] | null } | null>(null);
   const today = reportDayKey(new Date());
   const currentMonth = today.slice(0, 7);
+  const now = new Date();
+  const currentMonthScope = { from: `${currentMonth}-01`, to: reportDayKey(new Date(now.getFullYear(), now.getMonth() + 1, 0)) };
+  const monthlyStats = useTransactionStats(currentMonthScope);
   const monthTransactions = transactions.length < historyLimit
     ? transactions
     : fullMonth?.key === currentMonth ? fullMonth.transactions : null;
@@ -37,7 +41,7 @@ export function DashboardPage() {
   const transactionsInView = rangeTransactions ?? transactions;
   const requestVersion = useRef(0);
   const rangeRequestVersion = useRef(0);
-  const reload = () => Promise.all([load(), loadRange()]);
+  const reload = () => Promise.all([load(), loadRange(), monthlyStats.refetch()]);
   useAutoRefresh(reload);
 
   const recentTransactions = useMemo(() => transactionsInView
@@ -112,6 +116,10 @@ export function DashboardPage() {
 
   const totalBalance = wallets.reduce((sum, wallet) => sum + wallet.balance, 0);
   const monthlyFlow = useMemo(() => {
+    if (monthlyStats.data) {
+      const { income, expense } = monthlyStats.data;
+      return { income, expense, net: income - expense };
+    }
     if (!monthTransactions) return null;
     let income = 0;
     let expense = 0;
@@ -121,7 +129,7 @@ export function DashboardPage() {
       if (transaction.type === 'expense') expense += transaction.amount;
     }
     return { income, expense, net: income - expense };
-  }, [monthTransactions, currentMonth]);
+  }, [monthTransactions, currentMonth, monthlyStats.data]);
   const net = monthlyFlow?.net ?? 0;
 
   const openDetail = (row: Transaction) => {

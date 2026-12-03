@@ -194,27 +194,38 @@
   .cm-appearance-mode, .cm-appearance-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .cm-appearance-mode button, .cm-appearance-tabs button { flex-direction: column; gap: 3px; }
 }
-.cm-appearance-motion { display: grid; gap: 8px; }
-.cm-appearance-motion > span { font-size: .8125rem; font-weight: 700; }
-.cm-appearance-pet-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-.cm-appearance-pet-options button {
-  display: grid;
-  justify-items: center;
-  align-content: center;
-  gap: 6px;
-  min-height: 64px;
-  padding: 8px 3px;
+.cm-appearance-motion { display: grid; gap: 14px; }
+.cm-appearance-effect-group { display: grid; gap: 7px; }
+.cm-appearance-effect-group + .cm-appearance-effect-group { padding-top: 12px; border-top: 1px solid var(--home-line); }
+.cm-appearance-effect-group > span { font-size: .8125rem; font-weight: 700; }
+.cm-appearance-pet-options, .cm-appearance-pet-presets, .cm-appearance-weather-options { display: grid; gap: 6px; }
+.cm-appearance-pet-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.cm-appearance-pet-presets, .cm-appearance-weather-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cm-appearance-effect-group button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 39px;
+  padding: 5px 3px;
   border: 1px solid var(--home-line);
   border-radius: 10px;
   background: var(--home-panel);
   color: var(--home-muted);
   font-size: .75rem;
   font-weight: 700;
+  text-align: center;
 }
-.cm-appearance-pet-options button:is([aria-pressed='true'], :hover) {
+.cm-appearance-effect-group button svg { flex: none; }
+.cm-appearance-pet-options button { flex-direction: column; gap: 2px; min-height: 57px; }
+.cm-appearance-effect-group button:is([aria-pressed='true'], :hover) {
   border-color: var(--home-accent);
   background: var(--home-tint);
   color: var(--home-accent);
+}
+@media (max-width: 360px) {
+  .cm-appearance-weather-options button { font-size: .6875rem; gap: 3px; }
+  .cm-appearance-weather-options button svg { width: 14px; }
 }
 .cm-appearance-motion-note { display: none; margin: 0; color: var(--home-muted); font-size: .75rem; }
 @media (prefers-reduced-motion: reduce) {

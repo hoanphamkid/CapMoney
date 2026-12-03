@@ -10,6 +10,8 @@ type CameraTestWindow = Window & {
 async function fixture(page: Page, initiallyExpired = false) {
   let expired = initiallyExpired;
   let refreshes = 0;
+  let imageUrl: string | null = transaction.imageUrl;
+  let imageOrigin: 'ai' | undefined;
   const uploads: string[] = [];
   const wallets = [
     { id: transaction.walletId, name: 'Wallet', type: 'cash', balance: 100000, balanceMinor: 10000000, currency: 'VND', color: '#163e36' },
@@ -27,7 +29,7 @@ async function fixture(page: Page, initiallyExpired = false) {
     } else if (path === '/api/auth/me') {
       await route.fulfill({ json: { user, profile: {} } });
     } else if (path === '/api/transactions') {
-      await route.fulfill({ json: { transactions: [transaction] } });
+      await route.fulfill({ json: { transactions: [{ ...transaction, imageUrl, imageOrigin }] } });
     } else if (path === '/api/wallets') {
       await route.fulfill({ json: { wallets } });
     } else if (path.startsWith('/api/wallets/') && route.request().method() === 'PATCH') {
@@ -35,8 +37,13 @@ async function fixture(page: Page, initiallyExpired = false) {
       Object.assign(wallet, route.request().postDataJSON());
       await route.fulfill({ json: { wallet } });
     } else if (path === `/api/transactions/${transaction.id}` && route.request().method() === 'PUT') {
-      uploads.push(route.request().postData() ?? '');
-      await route.fulfill({ json: { transaction } });
+      const body = route.request().postData() ?? '';
+      uploads.push(body);
+      if (body.includes('name="image"')) {
+        imageUrl = `/api/transactions/${transaction.id}/image`;
+        imageOrigin = body.includes('name="imageOrigin"\r\n\r\nai') ? 'ai' : undefined;
+      }
+      await route.fulfill({ json: { transaction: { ...transaction, imageUrl, imageOrigin } } });
     } else {
       await route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'Not found' } } });
     }
@@ -218,6 +225,74 @@ test('chooses an album photo, changes the wallet, and saves after session expiry
   expect(state.uploads[0]).toContain('name="image"');
   expect(state.uploads[0]).toContain('image/jpeg');
   await expect(page).toHaveURL(/\/app\/transactions$/);
+});
+
+test('generates two AI illustrations on demand and saves the selected file on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = await fixture(page);
+  await page.goto('/app/transactions');
+  const previews = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 36;
+    const context = canvas.getContext('2d')!;
+    return ['#df9d3d', '#24548b'].map(color => {
+      context.fillStyle = color;
+      context.fillRect(0, 0, 36, 36);
+      return canvas.toDataURL('image/webp').split(',')[1];
+    });
+  });
+  let attempts = 0;
+  await page.route('**/api/transaction-illustrations', async route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({ term: 'bim bim' });
+    if (++attempts === 1) {
+      await route.fulfill({ status: 402, json: { error: {
+        code: 'IMAGE_GENERATION_BILLING', message: 'Tài khoản OpenAI API đã hết số dư để tạo ảnh.',
+      } } });
+      return;
+    }
+    await route.fulfill({ json: { images: [
+      { style: 'photo', base64: previews[0] }, { style: 'illustration', base64: previews[1] },
+    ] } });
+  });
+  const savedUrl = `/api/transactions/${transaction.id}/image`;
+  await page.route(`**${savedUrl}`, route => route.fulfill({
+    contentType: 'image/webp', body: Buffer.from(previews[1], 'base64'),
+  }));
+  await page.locator('.ledger-row').click();
+  await page.getByRole('button', { name: 'Sửa chi tiết' }).click();
+  const generate = page.getByRole('button', { name: 'Tạo ảnh', exact: true });
+  await expect(generate).toBeDisabled();
+  await page.getByLabel('Gợi ý ảnh AI').fill('bim bim');
+  expect(attempts).toBe(0);
+  await generate.click();
+  await expect(page.getByText('Tài khoản OpenAI API đã hết số dư để tạo ảnh.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Mở OpenAI Billing' })).toHaveAttribute(
+    'href', 'https://platform.openai.com/settings/organization/billing/overview',
+  );
+  await generate.click();
+
+  const results = page.getByRole('list', { name: 'Ảnh AI gợi ý' }).getByRole('button');
+  await expect(results).toHaveCount(2);
+  const sketch = page.getByRole('button', { name: 'Tranh minh họa' });
+  await sketch.click();
+  await expect(sketch).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('Đã chọn ảnh AI')).toBeVisible();
+  await expect(page.locator('.edit-thumb')).toHaveAttribute('src', /^blob:/);
+  expect(await page.locator('.edit-thumb').evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    return image.naturalWidth;
+  })).toBe(36);
+  expect(state.uploads).toHaveLength(0);
+
+  await page.getByRole('button', { name: 'Lưu thay đổi' }).click();
+  await expect(page.locator('.edit-transaction')).toHaveCount(0);
+  expect(state.uploads).toHaveLength(1);
+  expect(state.uploads[0]).toContain('filename="minh-hoa-ai-illustration.webp"');
+  expect(state.uploads[0]).toContain('name="imageOrigin"\r\n\r\nai');
+  await expect(page.locator('.ledger-row img')).toHaveAttribute('src', savedUrl);
+  await page.locator('.ledger-row').click();
+  await expect(page.getByText('Ảnh minh họa AI', { exact: true })).toBeVisible();
 });
 
 test('renames the selected wallet explicitly without saving the transaction', async ({ page }) => {

@@ -10,6 +10,7 @@ import { CalendarReminderModel } from '../models/CalendarReminder.js';
 import { ProfileModel } from '../models/Profile.js';
 import { UserModel } from '../models/User.js';
 import { LoanModel, loanKey } from '../models/Loan.js';
+import { restoreAccountTools } from '../models/AccountTools.js';
 import { backupPayloadSchema, backupSummary, captureAccount, newId, preferencesSchema, storeBackup } from '../services/backupService.js';
 import { requireActiveReceiptOwner } from '../services/receiptAccess.js';
 import { deletePrivateImage, savePrivateImage } from '../services/storageService.js';
@@ -87,24 +88,41 @@ backupsRouter.post('/:id/restore', async (req, res) => {
           toWalletId: toWalletId ? walletIds.get(toWalletId) : undefined,
           transactionDate: new Date(`${tx.dateKey}T${tx.transactionTime?.length === 5 ? `${tx.transactionTime}:00` : tx.transactionTime ?? '00:00:00'}.000Z`),
           ...(createdAt ? { createdAt: new Date(createdAt) } : {}),
-          ...(photo ? { imageKey: photo.key, externalImageUrl: undefined, imageMimeType: photo.mimetype, imageSize: photo.size } : {}),
+          ...(photo ? { imageKey: photo.key, externalImageUrl: undefined, imageMimeType: photo.mimetype, imageSize: photo.size } : { imageOrigin: undefined }),
         };
       }), { session });
       if (payload.reminders.length) await CalendarReminderModel.insertMany(payload.reminders.map(({ id: _id, ...r }) => ({ ...r, userId })), { session });
       if (payload.loans) {
-        const entries = payload.loans.map(({ id, ...loan }) => ({
-          ...loan,
-          ...loanKey(userId, id),
-          paid: loan.payments.reduce((sum, payment) => sum + payment.amount, 0),
-        }));
+        const remapWallet = (id?: string | null) => id ? walletIds.get(id)?.toHexString() : undefined;
+        const currentLoans = new Map(before.loans?.map(loan => [loan.id, loan]));
+        const entries = payload.loans.map(({ id, ...loan }) => {
+          const current = currentLoans.get(id);
+          const paymentIds = new Set(loan.payments.map(payment => payment.id));
+          const photos = loan.photos ?? current?.photos?.filter(photo => !photo.paymentId || paymentIds.has(photo.paymentId));
+          const additionIds = [...new Set([...(current?.additionIds ?? []), ...(loan.additionIds ?? [])])];
+          return {
+            ...loan,
+            ...loanKey(userId, id),
+            walletId: remapWallet(loan.walletId),
+            payments: loan.payments.map(payment => ({ ...payment, walletId: remapWallet(payment.walletId) })),
+            photos,
+            additionIds: additionIds.length ? additionIds : undefined,
+            paid: loan.payments.reduce((sum, payment) => sum + payment.amount, 0),
+          };
+        });
         await LoanModel.deleteMany({ userId, _id: { $nin: entries.map(loan => loan._id) } }, { session });
-        // Older snapshots omit photos. Only snapshots with a photo list replace it.
-        if (entries.length) await LoanModel.bulkWrite(entries.map(({ _id, ...loan }) => ({
-          updateOne: { filter: { _id, userId }, update: { $set: loan }, upsert: true },
+        if (entries.length) await LoanModel.bulkWrite(entries.map(({ _id, walletId, additionTotal, ...loan }) => ({
+          updateOne: { filter: { _id, userId }, update: {
+            $set: { ...loan, ...(walletId ? { walletId } : {}), ...(additionTotal ? { additionTotal } : {}) },
+            $unset: { ...(walletId ? {} : { walletId: 1 }), ...(additionTotal ? {} : { additionTotal: 1 }) },
+          }, upsert: true },
         })), { session });
+      } else if (before.loans?.length) {
+        await LoanModel.updateMany({ userId }, { $unset: { walletId: 1, 'payments.$[].walletId': 1 } }, { session });
       }
       await UserModel.updateOne({ _id: userId }, { $set: payload.account }, { session });
       await ProfileModel.updateOne({ userId }, { $set: payload.profile }, { upsert: true, session });
+      if (payload.tools) await restoreAccountTools(userId, payload.tools, session);
       await BackupDeviceModel.updateOne({ userId, deviceId: input.deviceId }, { $set: { backupId, appliedAt, preferences: payload.preferences } }, { upsert: true, session });
       await BackupActivityModel.create([{ userId, deviceId: input.deviceId, deviceName: input.deviceName, backupId }], { session });
     });

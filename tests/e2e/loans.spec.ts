@@ -86,7 +86,8 @@ test('opens the loan journal from the dock and records partial and full payments
   const payment = page.getByRole('dialog', { name: 'Ghi trả tiền' });
   await payment.getByLabel('Số tiền thanh toán').fill('100000');
   await payment.getByRole('button', { name: 'Lưu thanh toán' }).click();
-  await expect(details.locator('.loans-detail-money strong')).toHaveText('200.000 ₫');
+  await expect(details.locator('.loans-principal-value')).toHaveText('300.000 ₫');
+  await expect(details.locator('.loans-detail-balances span').filter({ hasText: 'Còn phải trả' })).toContainText('200.000 ₫');
   await expect(details.getByRole('region', { name: 'Lịch sử thanh toán' })).toContainText('100.000');
   await details.getByRole('button', { name: 'Đóng' }).click();
   await page.getByRole('button', { name: /1 khoản đến hạn/ }).click();
@@ -172,4 +173,115 @@ test('adds multiple loan photos at once and can reopen and remove them', async (
   await reopenedGallery.getByRole('button', { name: 'Xóa ảnh', exact: true }).click();
   await reopenedGallery.getByRole('button', { name: 'Xác nhận xóa ảnh' }).click();
   await expect(reopenedGallery.getByRole('button', { name: /^Xem ảnh/ })).toHaveCount(1);
+});
+
+test('shows principal and can increase debt, edit and delete a payment with photos on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 350, height: 760 });
+  await page.clock.setFixedTime(new Date('2026-12-03T12:00:00Z'));
+  const loan: Loan = {
+    id: 'loan', kind: 'lend', person: 'Bạn Dung', amount: 500000, openedOn: '2026-11-26', dueOn: null, note: '',
+    payments: [{ id: 'payment', amount: 2, date: '2026-11-28', note: 'Ghi chú cũ' }],
+  };
+  const images = new Map<string, string>();
+  const wallet = { id: 'wallet', name: 'Tiền mặt', currency: 'VND', balance: 300000 };
+  let edits = 0;
+  let deletions = 0;
+  await page.route('**/api/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/auth/me') return route.fulfill({ json: { user: { id: 'owner', name: 'An', email: 'owner@example.test' }, profile: {} } });
+    if (path === '/api/wallets') return route.fulfill({ json: { wallets: [wallet] } });
+    if (path === '/api/loans') return route.fulfill({ json: { loans: [loan] } });
+    if (path === '/api/loans/loan/additions' && request.method() === 'POST') {
+      const { id, amount } = request.postDataJSON();
+      expect(id).toMatch(/^[a-f0-9-]{36}$/);
+      expect(amount).toBe(50000);
+      loan.amount += amount;
+      return route.fulfill({ status: 201, json: { loan } });
+    }
+    if (path === '/api/loans/loan/payments/payment' && request.method() === 'PATCH') {
+      const { amount, date, note, walletId, addPhotos, removePhotoIds } = request.postDataJSON();
+      expect(walletId).toBe(wallet.id);
+      for (const id of removePhotoIds) images.delete(id);
+      for (const photo of addPhotos) images.set(photo.id, photo.jpeg);
+      loan.payments[0] = {
+        id: 'payment', amount, date, note, walletId,
+        photos: [...images.keys()].map(id => ({ id, url: `/api/loans/loan/photos/${id}` })),
+      };
+      edits++;
+      return route.fulfill({ json: { loan } });
+    }
+    if (path === '/api/loans/loan/payments/payment' && request.method() === 'DELETE') {
+      loan.payments = [];
+      images.clear();
+      deletions++;
+      return route.fulfill({ json: { loan } });
+    }
+    if (path.startsWith('/api/loans/loan/photos/')) {
+      const jpeg = images.get(path.split('/').pop()!);
+      if (jpeg) return route.fulfill({ contentType: 'image/jpeg', body: Buffer.from(jpeg, 'base64') });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto('/app/loans');
+  const row = page.getByRole('button', { name: /Bạn Dung/ });
+  const detail = page.getByRole('dialog', { name: 'Bạn Dung' });
+  await row.click();
+  const remaining = detail.locator('.loans-detail-balances span').filter({ hasText: 'Còn phải thu' });
+  await expect(detail.locator('.loans-principal-value')).toHaveText('500.000 ₫');
+  await detail.getByRole('button', { name: 'Cộng số nợ' }).click();
+  const addition = page.getByRole('dialog', { name: 'Cộng số nợ' });
+  await expect(addition.locator('.loans-principal-value')).toHaveText('500.000 ₫');
+  await addition.getByLabel('Số tiền cộng thêm').fill('50000');
+  await expect(addition.locator('.loans-detail-money').filter({ hasText: 'Số tiền còn lại sau khi cộng' })).toContainText('549.998 ₫');
+  await addition.getByRole('button', { name: 'Cộng vào số nợ' }).click();
+  await expect(detail.locator('.loans-principal-value')).toHaveText('550.000 ₫');
+  await expect(remaining).toContainText('549.998 ₫');
+
+  await detail.getByRole('button', { name: 'Sửa thanh toán ngày 28/11/2026' }).click();
+  const edit = page.getByRole('dialog', { name: 'Sửa thanh toán' });
+  await expect(edit.getByLabel('Số tiền thanh toán')).toHaveValue('2');
+  await edit.getByLabel('Số tiền thanh toán').fill('20000');
+  await edit.getByLabel('Ngày thanh toán').fill('2026-11-30');
+  await edit.getByLabel('Ví nhận tiền trả nợ').selectOption(wallet.id);
+  await edit.getByLabel('Ghi chú').fill('Đã chuyển khoản');
+  const png = await page.evaluate(() => document.createElement('canvas').toDataURL('image/png').split(',')[1]);
+  await edit.getByLabel('Chọn ảnh thanh toán').setInputFiles({ name: 'bien-nhan.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+  await expect(edit.getByRole('button', { name: 'Xem ảnh 1' })).toBeVisible();
+  expect(edits).toBe(0);
+  await edit.getByRole('button', { name: 'Lưu thay đổi' }).click();
+  await expect(remaining).toContainText('530.000 ₫');
+  const history = detail.getByRole('region', { name: 'Lịch sử thanh toán' });
+  await expect(history).toContainText('Đã chuyển khoản');
+  await expect(history).toContainText('Tiền mặt');
+  await expect(history.getByRole('button', { name: 'Sửa thanh toán ngày 30/11/2026' })).toBeVisible();
+
+  await page.reload();
+  await row.click();
+  await history.getByRole('button', { name: 'Xem ảnh 1' }).click();
+  const preview = history.getByRole('img', { name: 'Ảnh đính kèm 1' });
+  await expect.poll(() => preview.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
+  await history.getByRole('button', { name: 'Sửa thanh toán ngày 30/11/2026' }).click();
+  await edit.getByRole('button', { name: 'Xem ảnh 1' }).click();
+  await edit.getByRole('button', { name: 'Xóa ảnh', exact: true }).click();
+  await edit.getByRole('button', { name: 'Xác nhận xóa ảnh' }).click();
+  await edit.getByRole('button', { name: 'Đóng', exact: true }).click();
+  await expect(history.getByRole('button', { name: 'Xem ảnh 1' })).toBeVisible();
+  expect(edits).toBe(1);
+
+  const remove = history.getByRole('button', { name: 'Xóa thanh toán ngày 30/11/2026' });
+  const confirmation = page.getByRole('dialog', { name: 'Xóa lần thanh toán?' });
+  await remove.click();
+  await expect(confirmation).toContainText('20.000 ₫');
+  await confirmation.getByRole('button', { name: 'Hủy' }).click();
+  await expect(history.getByRole('button', { name: 'Xem ảnh 1' })).toBeVisible();
+  expect(deletions).toBe(0);
+  await remove.click();
+  await confirmation.getByRole('button', { name: 'Xác nhận xóa' }).click();
+  await expect(history).toContainText('Chưa ghi khoản thanh toán nào.');
+  await expect(detail.locator('.loans-principal-value')).toHaveText('550.000 ₫');
+  await expect(remaining).toContainText('550.000 ₫');
+  await expect(detail.getByRole('progressbar')).toHaveAttribute('value', '0');
+  expect(deletions).toBe(1);
 });

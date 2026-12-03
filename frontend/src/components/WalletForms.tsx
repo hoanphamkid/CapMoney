@@ -1,6 +1,6 @@
 import { ArrowLeftRight, LoaderCircle, X } from 'lucide-react';
 import { useState } from 'react';
-import { ApiError, api, type Wallet } from '../services/api';
+import { ApiError, api, type CalendarEvent, type Wallet } from '../services/api';
 
 const walletTypes = [
   { value: 'cash', label: 'Tiền mặt' }, { value: 'bank', label: 'Ngân hàng' },
@@ -47,13 +47,13 @@ export function WalletForm({ wallet, onClose, onSaved }: {
   );
 }
 
-export function TransferForm({ wallets, initialWalletId, onClose, onSaved }: {
-  wallets: Wallet[]; initialWalletId?: string; onClose: () => void; onSaved: () => void;
+export function TransferForm({ wallets, initialWalletId, transaction, onClose, onSaved }: {
+  wallets: Wallet[]; initialWalletId?: string; transaction?: CalendarEvent; onClose: () => void; onSaved: () => void;
 }) {
-  const [from, setFrom] = useState(initialWalletId ?? wallets[0]?.id ?? '');
-  const [to, setTo] = useState(wallets.find(wallet => wallet.id !== (initialWalletId ?? wallets[0]?.id))?.id ?? '');
-  const [amount, setAmount] = useState('');
-  const [note, setNote] = useState('');
+  const [from, setFrom] = useState(transaction?.walletId ?? initialWalletId ?? wallets[0]?.id ?? '');
+  const [to, setTo] = useState(transaction?.toWalletId ?? wallets.find(wallet => wallet.id !== (initialWalletId ?? wallets[0]?.id))?.id ?? '');
+  const [amount, setAmount] = useState(transaction?.amount ? String(transaction.amount) : '');
+  const [note, setNote] = useState(transaction?.note ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const source = wallets.find(wallet => wallet.id === from);
@@ -63,13 +63,19 @@ export function TransferForm({ wallets, initialWalletId, onClose, onSaved }: {
     const value = Number(amount);
     if (!source || !destination || from === to) { setError('Vui lòng chọn hai ví khác nhau.'); return; }
     if (!Number.isFinite(value) || value <= 0) { setError('Vui lòng nhập số tiền cần chuyển.'); return; }
-    if (value > source.balance) { setError('Số dư ví nguồn không đủ để chuyển số tiền này.'); return; }
+    if (!transaction && value > source.balance) { setError('Số dư ví nguồn không đủ để chuyển số tiền này.'); return; }
     if (source.currency !== destination.currency) { setError('Vui lòng chọn hai ví cùng đơn vị tiền tệ.'); return; }
     setSaving(true); setError('');
     const date = new Date();
     const dateKey = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
     try {
-      await api.createTransaction({ type: 'transfer', amount: value, note: note.trim() || `${source.name} → ${destination.name}`, categoryId: 'transfer', walletId: from, toWalletId: to, transactionDate: dateKey, transactionTime: date.toTimeString().slice(0, 8) });
+      const input = {
+        type: 'transfer' as const, amount: value, note: note.trim() || `${source.name} → ${destination.name}`,
+        categoryId: 'transfer', walletId: from, toWalletId: to, transactionDate: transaction?.dateKey ?? dateKey,
+        transactionTime: transaction?.transactionTime ?? date.toTimeString().slice(0, 8),
+      };
+      if (transaction) await api.updateTransaction(transaction.id, { ...input, expectedRevision: transaction.revision });
+      else await api.createTransaction(input);
       onSaved();
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.message : 'Không thể chuyển tiền. Vui lòng thử lại.');
@@ -80,18 +86,18 @@ export function TransferForm({ wallets, initialWalletId, onClose, onSaved }: {
       <form className="reminder-modal wallet-modal cm-spring-pop money-form" onClick={event => event.stopPropagation()} onSubmit={event => { event.preventDefault(); void save(); }}>
         <button type="button" className="detail-close" disabled={saving} onClick={onClose} aria-label="Đóng"><X size={18} /></button>
         <p className="eyebrow dark">CHUYỂN TIỀN NỘI BỘ</p>
-        <h2>Chuyển giữa hai ví</h2>
+        <h2>{transaction ? 'Sửa khoản chuyển ví' : 'Chuyển giữa hai ví'}</h2>
         <p className="money-form-hint">Khoản chuyển chỉ di chuyển số dư, không tính là thu hoặc chi.</p>
         <div className="transfer-route">
           <label className="select-field"><span>Từ ví</span><select value={from} disabled={saving} onChange={event => { const next = event.target.value; setFrom(next); if (to === next) setTo(wallets.find(wallet => wallet.id !== next)?.id ?? ''); }}>{wallets.map(wallet => <option key={wallet.id} value={wallet.id}>{wallet.name}</option>)}</select></label>
           <ArrowLeftRight size={18} aria-hidden="true" />
           <label className="select-field"><span>Đến ví</span><select value={to} disabled={saving} onChange={event => setTo(event.target.value)}>{wallets.map(wallet => <option key={wallet.id} value={wallet.id} disabled={wallet.id === from}>{wallet.name}</option>)}</select></label>
         </div>
-        {source && <p className="money-form-hint">Có thể chuyển: <strong>{source.balance.toLocaleString('vi-VN')} ₫</strong></p>}
+        {source && !transaction && <p className="money-form-hint">Có thể chuyển: <strong>{source.balance.toLocaleString('vi-VN')} ₫</strong></p>}
         <label className="amount-field"><span>Số tiền chuyển</span><input inputMode="numeric" value={amount ? Number(amount).toLocaleString('vi-VN') : ''} onChange={event => setAmount(event.target.value.replace(/\D/g, ''))} placeholder="0" disabled={saving} /></label>
         <label className="select-field"><span>Ghi chú chuyển tiền</span><input value={note} onChange={event => setNote(event.target.value)} maxLength={500} placeholder="Ví dụ: Rút tiền mặt" disabled={saving} /></label>
         {error && <div className="capture-error" role="alert">{error}</div>}
-        <button type="submit" className="save-expense" disabled={saving}>{saving ? <LoaderCircle size={17} className="spin" /> : 'Xác nhận chuyển tiền'}</button>
+        <button type="submit" className="save-expense" disabled={saving}>{saving ? <LoaderCircle size={17} className="spin" /> : transaction ? 'Lưu khoản chuyển' : 'Xác nhận chuyển tiền'}</button>
       </form>
     </div>
   );

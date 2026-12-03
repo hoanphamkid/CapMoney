@@ -289,7 +289,7 @@ test('walks the calendar border with the chosen pets and remembers the selection
   const off = choices.getByRole('button', { name: 'Tắt', exact: true });
   await launcher.click();
   await picker.getByRole('button', { name: 'Hiệu ứng' }).click();
-  await expect(choices.getByRole('button', { name: 'Cả hai' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(choices.getByRole('button', { name: 'Mèo và cún' })).toHaveAttribute('aria-pressed', 'true');
   await cat.click();
   await expect(pets).toHaveCount(1);
   await expect(pets).toHaveAttribute('data-pet', 'cat');
@@ -316,6 +316,58 @@ test('walks the calendar border with the chosen pets and remembers the selection
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(walkway).toBeHidden();
   await expect(page.locator('.cm-home-screen')).toHaveCSS('animation-name', 'none');
+});
+
+test('previews weather effects and saves them independently of the expanded pet choices', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 650 });
+  await mockAppearanceAccount(page);
+  await page.goto('/app/settings?section=appearance');
+
+  const picker = page.getByRole('dialog', { name: 'Giao diện toàn ứng dụng' });
+  const pets = picker.getByRole('group', { name: 'Thú cưng đi dạo' });
+  const choices = picker.getByRole('group', { name: 'Thời tiết và hiệu ứng' });
+  const overlay = page.locator('.cm-weather-overlay');
+  const previews = picker.locator('.cm-weather-preview');
+  const walkers = page.locator('.cm-pet-walkway [data-pet]');
+  const openEffects = async () => {
+    await page.getByRole('button', { name: /Chủ đề màu và ảnh nền/ }).click();
+    await picker.getByRole('button', { name: 'Hiệu ứng' }).click();
+  };
+
+  await openEffects();
+  await expect(overlay).toHaveCount(0);
+  await pets.getByRole('button', { name: 'Cả đàn' }).click();
+  await expect(walkers).toHaveCount(8);
+  await expect(walkers.filter({ visible: true })).toHaveCount(8);
+  await pets.getByRole('button', { name: 'Thỏ' }).click();
+  await expect(walkers).toHaveAttribute('data-pet', 'rabbit');
+
+  for (const [label, effect] of [
+    ['Mây trôi', 'clouds'], ['Nắng', 'sun'], ['Mưa', 'rain'], ['Sương mù', 'fog'],
+    ['Đêm sao', 'stars'], ['Lá rơi', 'leaves'], ['Cầu vồng', 'rainbow'], ['Tuyết rơi', 'snow'],
+  ]) {
+    await choices.getByRole('button', { name: label, exact: true }).click();
+    await expect(previews).toHaveAttribute('data-weather', effect);
+    await expect(overlay).toHaveAttribute('data-weather', effect);
+  }
+  await expect(overlay).toHaveCSS('pointer-events', 'none');
+  expect(await picker.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+
+  await picker.getByRole('button', { name: 'Xong' }).click();
+  await page.getByRole('link', { name: 'Trang chủ' }).click();
+  await page.reload();
+  await expect(page.locator('.cm-calendar-board [data-pet="rabbit"]')).toBeVisible();
+  await expect(overlay).toHaveAttribute('data-weather', 'snow');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(overlay).toBeHidden();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  await page.goto('/app/settings?section=appearance');
+  await openEffects();
+  await expect(choices.getByRole('button', { name: 'Tuyết rơi' })).toHaveAttribute('aria-pressed', 'true');
+  await choices.getByRole('button', { name: 'Tắt', exact: true }).click();
+  await expect(overlay).toHaveCount(0);
+  await expect(walkers).toHaveAttribute('data-pet', 'rabbit');
 });
 
 test('reaches each dock tab with the frog tongue on a narrow screen', async ({ page }) => {

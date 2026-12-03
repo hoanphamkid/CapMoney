@@ -1,12 +1,13 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState, type PropsWithChildren } from 'react';
-import { APPEARANCE_RESTORED, HOME_THEMES, MAX_WALLPAPER_BLUR, MAX_WALLPAPER_DATA_LENGTH, resolveColorMode, themePalette, themeVariables, WALLPAPER_FILTERS, type AppearanceMode, type ColorMode, type HomeTheme, type WalkingPetChoice, type Wallpaper } from '../constants/appearance';
+import { APPEARANCE_RESTORED, HOME_THEMES, MAX_WALLPAPER_BLUR, MAX_WALLPAPER_DATA_LENGTH, resolveColorMode, themePalette, themeVariables, WALKING_PETS, WALLPAPER_FILTERS, WEATHER_EFFECTS, type AppearanceMode, type ColorMode, type HomeTheme, type WalkingPetChoice, type Wallpaper, type WeatherEffect } from '../constants/appearance';
 
 const modeKey = 'capmoney-theme';
 const themeKey = 'capmoney-home-theme';
 const wallpaperKey = 'capmoney-wallpaper-v1';
 const walkingPetsKey = 'capmoney-walking-pets';
+const weatherKey = 'capmoney-weather-effect';
 
-type Appearance = { theme: HomeTheme; mode: AppearanceMode; wallpaper: Wallpaper | null; walkingPets: WalkingPetChoice };
+type Appearance = { theme: HomeTheme; mode: AppearanceMode; wallpaper: Wallpaper | null; walkingPets: WalkingPetChoice; weather: WeatherEffect };
 
 type ThemeContextValue = Appearance & {
   colorMode: ColorMode;
@@ -14,15 +15,19 @@ type ThemeContextValue = Appearance & {
   setMode: (mode: AppearanceMode) => void;
   setWallpaper: (wallpaper: Wallpaper | null) => void;
   setWalkingPets: (choice: WalkingPetChoice) => void;
+  setWeather: (effect: WeatherEffect) => void;
 };
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 function readAppearance(): Appearance {
-  const appearance: Appearance = { theme: 'classic', mode: 'theme', wallpaper: null, walkingPets: 'both' };
+  const appearance: Appearance = { theme: 'classic', mode: 'theme', wallpaper: null, walkingPets: 'both', weather: 'off' };
   try {
     const savedPets = localStorage.getItem(walkingPetsKey);
-    if (savedPets === 'cat' || savedPets === 'dog' || savedPets === 'off') appearance.walkingPets = savedPets;
+    appearance.walkingPets = savedPets === 'off' || savedPets === 'all' ? savedPets
+      : WALKING_PETS.find(pet => pet.id === savedPets)?.id ?? 'both';
+    const savedWeather = localStorage.getItem(weatherKey);
+    appearance.weather = WEATHER_EFFECTS.find(effect => effect.id === savedWeather)?.id ?? 'off';
     const savedMode = localStorage.getItem(modeKey);
     if (savedMode === 'light' || savedMode === 'dark') appearance.mode = savedMode;
     const savedTheme = localStorage.getItem(themeKey);
@@ -60,7 +65,7 @@ export function ThemeProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     const refresh = () => setAppearance(readAppearance());
     const onStorage = (event: StorageEvent) => {
-      if (!event.key || [modeKey, themeKey, wallpaperKey, walkingPetsKey].includes(event.key)) refresh();
+      if (!event.key || [modeKey, themeKey, wallpaperKey, walkingPetsKey, weatherKey].includes(event.key)) refresh();
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener(APPEARANCE_RESTORED, refresh);
@@ -89,6 +94,10 @@ export function ThemeProvider({ children }: PropsWithChildren) {
     setWalkingPets(choice) {
       setAppearance(current => ({ ...current, walkingPets: choice }));
       try { localStorage.setItem(walkingPetsKey, choice); } catch { /* Retain the current view. */ }
+    },
+    setWeather(effect) {
+      setAppearance(current => ({ ...current, weather: effect }));
+      try { localStorage.setItem(weatherKey, effect); } catch { /* Retain the current view. */ }
     },
   };
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

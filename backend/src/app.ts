@@ -14,6 +14,8 @@ import { notificationsRouter } from './routes/notifications.js';
 import { realtimeRouter } from './routes/realtime.js';
 import { loansRouter } from './routes/loans.js';
 import { adminRouter } from './routes/admin.js';
+import { accountToolsRouter } from './routes/accountTools.js';
+import { receiptIllustrationsRouter } from './routes/receiptIllustrations.js';
 import { isProCheckoutConfigured } from './controllers/proPayments.js';
 import { errorHandler, logger, notFound } from './middleware/error.js';
 
@@ -32,13 +34,15 @@ export function createApp() {
     proCheckoutConfigured: isProCheckoutConfigured(),
   }));
   app.use('/api/backups', backupsRouter);
+  app.use('/api/loans', loansRouter);
   app.use(express.json({ limit: '1mb' }));
   app.use('/api/auth', authRouter);
   app.use('/api/webhooks', webhookRouter);
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/realtime', realtimeRouter);
-  app.use('/api/loans', loansRouter);
   app.use('/api/admin', adminRouter);
+  app.use('/api/tools', accountToolsRouter);
+  app.use('/api/transaction-illustrations', receiptIllustrationsRouter);
   app.use('/api', financeRouter);
   app.use('/api/calendar', calendarRouter);
   app.use(notFound);

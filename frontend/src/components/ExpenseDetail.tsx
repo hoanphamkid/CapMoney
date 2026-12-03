@@ -7,8 +7,10 @@ import {
   Clock,
   Crop,
   Edit3,
+  ExternalLink,
   ImageOff,
   ImagePlus,
+  Images,
   Link2,
   LoaderCircle,
   Sparkles,
@@ -16,14 +18,26 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { Link } from 'react-router-dom';
 import type { CalendarEvent, Wallet } from '../services/api';
 import { ApiError, api } from '../services/api';
+import { getReceiptIllustrationSource } from '../services/receiptIllustration';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, ALL_CATEGORY_LABELS } from '../constants/categories';
 import { ImageCropModal } from './ImageCropModal';
+import { ReceiptImagePicker } from './ReceiptImagePicker';
+import { TransferForm } from './WalletForms';
 
 const categoryLabel = (value?: string) => ALL_CATEGORY_LABELS[value ?? 'other'] ?? 'Khác';
 const isExternalImageUrl = (value?: string | null) => Boolean(value && /^https?:\/\//i.test(value));
 void legacyCategoryLabel;
+
+function IllustrationCredit({ href }: { href: string }) {
+  return (
+    <a className="receipt-image-source receipt-image-credit" href={href} target="_blank" rel="noreferrer">
+      Tác giả và giấy phép ảnh <ExternalLink size={11} aria-hidden="true" />
+    </a>
+  );
+}
 
 export function ExpenseDetail({ event, wallets = [], onClose, onChanged }: { event: CalendarEvent; wallets?: Wallet[]; onClose: () => void; onChanged: () => void }) {
   const [editing, setEditing] = useState(false);
@@ -46,6 +60,8 @@ export function ExpenseDetail({ event, wallets = [], onClose, onChanged }: { eve
   const income = event.kind === 'income';
   const transfer = event.kind === 'transfer';
   const isMbBank = event.source === 'webhook_mbbank' || /MB Bank|MBBank/i.test(event.note ?? '');
+  const imageFilePage = getReceiptIllustrationSource(event.imageUrl);
+  const aiImage = event.imageOrigin === 'ai' && Boolean(event.imageUrl);
 
   const timeDisplay = useMemo(() => {
     if (event.transactionTime) return event.transactionTime;
@@ -90,6 +106,11 @@ export function ExpenseDetail({ event, wallets = [], onClose, onChanged }: { eve
     );
   }
 
+  if (editing && transfer) {
+    return <TransferForm transaction={event} wallets={wallets} onClose={() => setEditing(false)}
+      onSaved={() => { setEditing(false); onChanged(); }} />;
+  }
+
   if (editing) {
     return (
       <EditTransaction
@@ -108,7 +129,7 @@ export function ExpenseDetail({ event, wallets = [], onClose, onChanged }: { eve
     setDeleting(true);
     setDeleteError('');
     try {
-      await api.deleteTransaction(event.id);
+      await api.deleteTransaction(event.id, event.revision);
       onClose();
       onChanged();
     } catch (error) {
@@ -135,6 +156,10 @@ export function ExpenseDetail({ event, wallets = [], onClose, onChanged }: { eve
             <span className="cm-source-badge mbbank">
               <Sparkles size={12} /> MB Bank Auto
             </span>
+          ) : aiImage || imageFilePage ? (
+            <span className="cm-source-badge manual">
+              <Images size={12} /> {aiImage ? 'Ảnh minh họa AI' : 'Ảnh minh họa'}
+            </span>
           ) : event.imageUrl ? (
             <span className="cm-source-badge camera">
               <Camera size={12} /> Camera Real-time
@@ -155,7 +180,7 @@ export function ExpenseDetail({ event, wallets = [], onClose, onChanged }: { eve
         {/* Photo Card Container */}
         <div className="cm-detail-photo-stage">
           {event.imageUrl ? (
-            <img className="detail-photo" src={event.imageUrl} alt="Ảnh giao dịch" />
+            <img className="detail-photo" src={event.imageUrl} alt="Ảnh giao dịch" referrerPolicy="no-referrer" />
           ) : (
             <div className="detail-no-photo">
               {transfer ? <ArrowLeftRight size={28} /> : <ImageOff size={28} />}
@@ -164,7 +189,7 @@ export function ExpenseDetail({ event, wallets = [], onClose, onChanged }: { eve
           )}
 
           {/* Quick Snap/Replace Photo Button directly on Card */}
-          {!transfer && <button
+          {!transfer && !event.loanId && <button
             type="button"
             className="cm-detail-snap-btn"
             disabled={busy || confirmingDelete}
@@ -194,6 +219,8 @@ export function ExpenseDetail({ event, wallets = [], onClose, onChanged }: { eve
             }}
           />
         </div>
+        {imageFilePage && <IllustrationCredit href={imageFilePage} />}
+        {aiImage && isMbBank && <p className="receipt-image-selection receipt-image-credit"><Sparkles size={14} /> Ảnh minh họa AI</p>}
 
         <div className="detail-content">
           {photoError && <div className="capture-error" role="alert">{photoError}</div>}
@@ -210,7 +237,9 @@ export function ExpenseDetail({ event, wallets = [], onClose, onChanged }: { eve
             <span>{transfer ? 'Không tính vào tổng thu chi' : `Danh mục: ${categoryLabel(event.categoryId)}`}</span>
             {transfer && <><span>Từ ví: {wallets.find(wallet => wallet.id === event.walletId)?.name ?? 'Ví nguồn'}</span><span>Đến ví: {wallets.find(wallet => wallet.id === event.toWalletId)?.name ?? 'Ví nhận'}</span></>}
           </div>
-          {confirmingDelete ? (
+          {event.loanId ? (
+            <div className="detail-actions"><Link className="outline-button" to="/app/loans" onClick={onClose}>Mở sổ vay mượn</Link></div>
+          ) : confirmingDelete ? (
             <div
               className="detail-delete-confirm"
               role="alertdialog"
@@ -241,9 +270,9 @@ export function ExpenseDetail({ event, wallets = [], onClose, onChanged }: { eve
             </div>
           ) : (
             <div className="detail-actions">
-              {!transfer && <button type="button" disabled={busy} onClick={() => setEditing(true)}>
+              <button type="button" disabled={busy} onClick={() => setEditing(true)}>
                 <Edit3 size={14} /> Sửa chi tiết
-              </button>}
+              </button>
               <button type="button" className="danger" disabled={busy} onClick={() => setConfirmingDelete(true)}>
                 <Trash2 size={14} /> Xóa
               </button>
@@ -276,7 +305,8 @@ function EditTransaction({
   const [renamingWallet, setRenamingWallet] = useState(false);
   const [type, setType] = useState<'expense' | 'income'>(event.kind === 'income' ? 'income' : 'expense');
   const [timeStr, setTimeStr] = useState(event.transactionTime || event.time || new Date().toTimeString().slice(0, 5));
-  const [image, setImage] = useState<File | null>(null);
+  const [image, setImage] = useState<{ file: File; origin?: 'ai' } | null>(null);
+  const [filePreview, setFilePreview] = useState('');
   const [imageUrl, setImageUrl] = useState(() => isExternalImageUrl(event.imageUrl) ? event.imageUrl ?? '' : '');
   const [pendingCropFile, setPendingCropFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
@@ -315,10 +345,15 @@ function EditTransaction({
     input.target.value = '';
   };
 
-  const previewUrl = useMemo(() => (image ? URL.createObjectURL(image) : imageUrl || event.imageUrl || ''), [image, imageUrl, event.imageUrl]);
-  useEffect(() => () => {
-    if (image && previewUrl) URL.revokeObjectURL(previewUrl);
-  }, [image, previewUrl]);
+  useEffect(() => {
+    if (!image) return;
+    const url = URL.createObjectURL(image.file);
+    setFilePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [image]);
+  const previewUrl = image ? filePreview : imageUrl || event.imageUrl || '';
+  const imageFilePage = getReceiptIllustrationSource(previewUrl);
+  const aiPreview = image ? image.origin === 'ai' : event.imageOrigin === 'ai' && previewUrl === event.imageUrl;
 
   const save = async () => {
     if (saving || renamingWallet) return;
@@ -332,10 +367,13 @@ function EditTransaction({
         note,
         categoryId: category,
         walletId,
+        expectedRevision: event.revision,
         transactionDate: event.dateKey,
         transactionTime: timeStr ? (timeStr.length === 5 ? `${timeStr}:00` : timeStr) : undefined,
-        source: event.source === 'webhook_mbbank' ? event.source : image || event.source === 'camera' ? 'camera' : 'manual',
-        image,
+        source: event.source === 'webhook_mbbank' ? event.source
+          : (image ? image.origin !== 'ai' : event.source === 'camera') ? 'camera' : 'manual',
+        image: image?.file,
+        imageOrigin: image?.origin,
         imageUrl: image ? undefined : imageUrl.trim() || undefined,
       });
       onSaved();
@@ -353,7 +391,7 @@ function EditTransaction({
         onCancel={() => setPendingCropFile(null)}
         onConfirm={cropped => {
           setPendingCropFile(null);
-          setImage(cropped);
+          setImage({ file: cropped, origin: image?.file === pendingCropFile ? image.origin : undefined });
           setImageUrl('');
         }}
       />
@@ -368,7 +406,9 @@ function EditTransaction({
         </button>
         <p className="eyebrow dark">CHỈNH SỬA</p>
         <h2>Giao dịch ngày {event.dateKey.slice(-2)}</h2>
-        {previewUrl && <img className="edit-thumb" src={previewUrl} alt="Ảnh giao dịch" />}
+        {previewUrl && <img className="edit-thumb" src={previewUrl} alt="Ảnh giao dịch" referrerPolicy="no-referrer" />}
+        {imageFilePage && <IllustrationCredit href={imageFilePage} />}
+        {aiPreview && <p className="receipt-image-selection receipt-image-credit"><Sparkles size={14} /> Ảnh minh họa AI</p>}
         <label className="amount-field">
           <span>Số tiền</span>
           <input
@@ -481,12 +521,20 @@ function EditTransaction({
             <button
               type="button"
               className="replace-image"
-              onClick={() => setPendingCropFile(image)}
+              onClick={() => setPendingCropFile(image.file)}
             >
               <Crop size={15} /> Cắt lại
             </button>
           )}
         </div>
+        <ReceiptImagePicker
+          selectedImage={image?.origin === 'ai' ? image.file : undefined}
+          disabled={saving}
+          onSelect={file => {
+            setImage({ file, origin: 'ai' });
+            setImageUrl('');
+          }}
+        />
         {error && <div className="capture-error" role="alert">{error}</div>}
         <button className="save-expense" style={{ marginTop: 14, width: '100%' }} disabled={saving || loadingWallets || renamingWallet || editingWalletName} onClick={() => void save()}>
           {saving ? <LoaderCircle size={17} className="spin" /> : 'Lưu thay đổi'}

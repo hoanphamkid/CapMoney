@@ -24,6 +24,9 @@ export type CalendarEvent = {
   walletId?: string;
   toWalletId?: string;
   imageUrl?: string | null;
+  imageOrigin?: 'ai';
+  revision?: number;
+  loanId?: string;
   status: string;
   source: 'transaction' | 'reminder' | 'manual' | 'camera' | 'webhook_mbbank';
   time?: string;
@@ -33,6 +36,14 @@ export type CalendarEvent = {
   createdAt?: string;
 };
 export type CalendarSummary = { income: number; expense: number; transfers: number; transactionCount: number; busiestExpenseDay: string | null; highestIncomeDay: string | null };
+export type TransactionStats = {
+  income: number; expense: number; count: number; noPhoto: number; uncategorized: number;
+  days: Record<string, { income: number; expense: number; count: number }>;
+};
+export type TransactionStatsFilters = {
+  from?: string; to?: string; walletId?: string; type?: Transaction['type']; category?: string;
+  review?: 'no-photo' | 'uncategorized'; search?: string; searchCategories?: string; searchMode?: 'calendar' | 'ledger';
+};
 export type Wallet = { id: string; name: string; type: string; balance: number; balanceMinor: number; currency: string; color: string };
 export type Transaction = {
   id: string;
@@ -48,7 +59,15 @@ export type Transaction = {
   source?: 'manual' | 'camera' | 'webhook_mbbank';
   status: string;
   imageUrl: string | null;
+  imageOrigin?: 'ai';
+  revision?: number;
+  loanId?: string;
   createdAt?: string;
+};
+
+export type ReceiptIllustration = {
+  style: 'photo' | 'illustration';
+  base64: string;
 };
 
 type StoredUser = Omit<User, 'proEnabled'> & { password: string };
@@ -96,6 +115,7 @@ function saveDb(db: LocalDb) {
       const txsWithImages = [...db.transactions].reverse().filter(t => t.imageUrl && t.imageUrl.length > 80_000);
       for (const tx of txsWithImages) {
         tx.imageUrl = null;
+        tx.imageOrigin = undefined;
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
           break;
@@ -200,7 +220,11 @@ function txToCalendarEvent(row: StoredTransaction): CalendarEvent {
     note: row.note,
     categoryId: normalizeCategoryId(row.categoryId),
     walletId: row.walletId,
+    toWalletId: row.toWalletId,
     imageUrl: row.imageUrl,
+    imageOrigin: row.imageOrigin,
+    revision: row.revision,
+    loanId: row.loanId,
     status: row.status,
     source: (row.source as any) || 'transaction',
     transactionTime: row.transactionTime,
@@ -314,7 +338,7 @@ export function readLocalBackup(email: string) {
       categoryId: normalizeCategoryId(tx.categoryId), type: tx.type, amountMinor: tx.amountMinor, note: tx.note, dateKey: tx.dateKey,
       transactionTime: tx.transactionTime || undefined, source: tx.source ?? 'manual',
       status: tx.status === 'completed' ? 'posted' : tx.status,
-      createdAt: tx.createdAt, imageUrl: tx.imageUrl,
+      createdAt: tx.createdAt, imageUrl: tx.imageUrl, imageOrigin: tx.imageOrigin,
       externalImageUrl: tx.imageUrl && /^https?:\/\//i.test(tx.imageUrl) ? tx.imageUrl : undefined,
     })),
     reminders: db.reminders.filter(r => r.userId === user.id).map(r => ({ id: r.id, title: r.title, note: r.note ?? '', dateKey: r.dateKey, time: r.time || undefined, kind: r.kind, status: r.status === 'scheduled' ? 'pending' : r.status, repeat: r.repeat, channels: r.channels })),
@@ -372,6 +396,10 @@ async function withFallback<T>(remoteCall: () => Promise<T>, localCall: () => T 
 }
 
 export const api = {
+  generateReceiptIllustrations: (term: string, signal: AbortSignal) =>
+    request<{ images: ReceiptIllustration[] }>('/transaction-illustrations', {
+      method: 'POST', body: JSON.stringify({ term }), signal,
+    }),
   register: (input: { name: string; email: string; password: string; phone?: string }) =>
     withFallback(
       () => request<SignInResponse & { message: string }>('/auth/register', { method: 'POST', body: JSON.stringify(input) }),
@@ -686,11 +714,14 @@ export const api = {
       note: string;
       categoryId: string;
       walletId: string;
+      toWalletId?: string;
+      expectedRevision?: number;
       transactionDate: string;
       transactionTime?: string;
       source?: 'manual' | 'camera' | 'webhook_mbbank';
       image?: File | null;
       imageUrl?: string;
+      imageOrigin?: 'ai';
     },
   ) =>
     withFallback(
@@ -701,41 +732,71 @@ export const api = {
         form.set('note', input.note);
         form.set('categoryId', input.categoryId);
         form.set('walletId', input.walletId);
+        if (input.toWalletId) form.set('toWalletId', input.toWalletId);
+        if (input.expectedRevision !== undefined) form.set('expectedRevision', String(input.expectedRevision));
         form.set('transactionDate', input.transactionDate);
         if (input.transactionTime) form.set('transactionTime', input.transactionTime);
         if (input.source) form.set('source', input.source);
         if (input.imageUrl) form.set('imageUrl', input.imageUrl);
-        if (input.image) form.set('image', input.image);
+        if (input.image) {
+          form.set('image', input.image);
+          if (input.imageOrigin) form.set('imageOrigin', input.imageOrigin);
+        }
         return upload<{ transaction: { id: string; dateKey: string; imageUrl: string | null } }>(`/transactions/${id}`, form, 'PUT');
       },
       async () => {
+        const fileUrl = input.image ? await fileToDataUrl(input.image) : undefined;
         const db = loadDb();
         const user = requireLocalUser(db);
         const existing = db.transactions.find(tx => tx.id === id && tx.userId === user.id);
         if (!existing) throw new ApiError(404, 'TRANSACTION_NOT_FOUND', 'Không tìm thấy giao dịch');
-        const oldWallet = db.wallets.find(w => w.id === existing.walletId && w.userId === user.id);
-        if (oldWallet && existing.type !== 'transfer') {
-          oldWallet.balanceMinor -= existing.type === 'income' ? existing.amountMinor : -existing.amountMinor;
-          oldWallet.balance = oldWallet.balanceMinor / 100;
+        if (input.expectedRevision !== undefined && (existing.revision ?? 0) !== input.expectedRevision) {
+          throw new ApiError(409, 'TRANSACTION_CONFLICT', 'Giao dịch đã thay đổi. Hãy tải lại rồi thử lại.');
         }
         const amountMinor = Math.round(input.amount * 100);
-        const newWallet = db.wallets.find(w => w.id === (input.walletId || existing.walletId) && w.userId === user.id);
-        if (newWallet && input.type !== 'transfer') {
-          newWallet.balanceMinor += input.type === 'income' ? amountMinor : -amountMinor;
-          newWallet.balance = newWallet.balanceMinor / 100;
+        const walletId = input.walletId || existing.walletId;
+        const toWalletId = input.toWalletId;
+        if (input.type === 'transfer' && (!walletId || !toWalletId || walletId === toWalletId)) {
+          throw new ApiError(400, 'TRANSFER_WALLETS_REQUIRED', 'Chuyển tiền cần hai ví khác nhau');
+        }
+        const changes = new Map<string, number>();
+        const change = (id: string | undefined, amount: number) => {
+          if (id) changes.set(id, (changes.get(id) ?? 0) + amount);
+        };
+        change(existing.walletId, existing.type === 'income' ? -existing.amountMinor : existing.amountMinor);
+        if (existing.type === 'transfer') change(existing.toWalletId, -existing.amountMinor);
+        change(walletId, input.type === 'income' ? amountMinor : -amountMinor);
+        if (input.type === 'transfer') change(toWalletId, amountMinor);
+        for (const [id, amount] of changes) {
+          const wallet = db.wallets.find(item => item.id === id && item.userId === user.id);
+          if (!wallet || (!wallet.active && (id === walletId || id === toWalletId))) {
+            throw new ApiError(403, 'WALLET_FORBIDDEN', 'Không tìm thấy ví hợp lệ để cập nhật giao dịch.');
+          }
+          if ((existing.type === 'transfer' || input.type === 'transfer') && amount < 0 && wallet.balanceMinor < -amount) {
+            throw new ApiError(400, 'INSUFFICIENT_BALANCE', 'Số dư ví không đủ để cập nhật khoản chuyển.');
+          }
+          wallet.balanceMinor += amount;
+          wallet.balance = wallet.balanceMinor / 100;
         }
         existing.type = input.type as 'income' | 'expense' | 'transfer';
         existing.amountMinor = amountMinor;
         existing.amount = amountMinor / 100;
         existing.note = input.note.trim();
         existing.categoryId = input.categoryId;
-        if (input.walletId) existing.walletId = input.walletId;
+        existing.walletId = walletId;
+        existing.toWalletId = toWalletId;
+        existing.revision = (existing.revision ?? 0) + 1;
         existing.dateKey = input.transactionDate;
         if (input.transactionTime) existing.transactionTime = input.transactionTime;
         if (input.source) existing.source = input.source;
-        else if (input.image) existing.source = 'camera';
-        if (input.image) existing.imageUrl = await fileToDataUrl(input.image);
-        else if (input.imageUrl) existing.imageUrl = input.imageUrl;
+        else if (input.image && !input.imageOrigin) existing.source = 'camera';
+        if (input.image) {
+          existing.imageUrl = fileUrl ?? null;
+          existing.imageOrigin = input.imageOrigin;
+        } else if (input.imageUrl) {
+          existing.imageUrl = input.imageUrl;
+          existing.imageOrigin = undefined;
+        }
         saveDb(db);
         return { transaction: { id: existing.id, dateKey: existing.dateKey, imageUrl: existing.imageUrl } };
       },
@@ -755,19 +816,24 @@ export const api = {
         const existing = db.transactions.find(tx => tx.id === id && tx.userId === user.id && tx.type !== 'transfer');
         if (!existing) throw new ApiError(404, 'TRANSACTION_NOT_FOUND', 'Không tìm thấy giao dịch có thể gắn ảnh.');
         existing.imageUrl = imageUrl;
+        existing.imageOrigin = undefined;
+        existing.revision = (existing.revision ?? 0) + 1;
         saveDb(db);
         return { imageUrl };
       },
     ),
 
-  deleteTransaction: (id: string) =>
+  deleteTransaction: (id: string, expectedRevision?: number) =>
     withFallback(
-      () => request<void>(`/transactions/${id}`, { method: 'DELETE' }),
+      () => request<void>(`/transactions/${id}${expectedRevision === undefined ? '' : `?expectedRevision=${expectedRevision}`}`, { method: 'DELETE' }),
       () => {
         const db = loadDb();
         const user = requireLocalUser(db);
         const index = db.transactions.findIndex(tx => tx.id === id && tx.userId === user.id);
         if (index === -1) throw new ApiError(404, 'TRANSACTION_NOT_FOUND', 'Không tìm thấy giao dịch');
+        if (expectedRevision !== undefined && (db.transactions[index].revision ?? 0) !== expectedRevision) {
+          throw new ApiError(409, 'TRANSACTION_CONFLICT', 'Giao dịch đã thay đổi. Hãy tải lại rồi thử lại.');
+        }
         const [removed] = db.transactions.splice(index, 1);
         const wallet = db.wallets.find(w => w.id === removed.walletId && w.userId === user.id);
         if (wallet && removed.type !== 'transfer') {
@@ -780,6 +846,7 @@ export const api = {
           }
           const toWallet = db.wallets.find(w => w.id === removed.toWalletId && w.userId === user.id);
           if (toWallet) {
+            if (toWallet.balanceMinor < removed.amountMinor) throw new ApiError(400, 'INSUFFICIENT_BALANCE', 'Số dư ví nhận không đủ để hoàn tác khoản chuyển.');
             toWallet.balanceMinor -= removed.amountMinor;
             toWallet.balance = toWallet.balanceMinor / 100;
           }
@@ -791,6 +858,15 @@ export const api = {
   transaction: async (id: string) => {
     const result = await authenticatedRequest<{ transaction: Transaction }>(`/transactions/${encodeURIComponent(id)}`);
     return normalizeTransaction(result.transaction);
+  },
+
+  transactionStats: async (params: TransactionStatsFilters, signal: AbortSignal) => {
+    const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value) as Array<[string, string]>);
+    const result = await request<TransactionStats>(`/transactions/stats?${query}`, { signal });
+    if (!result?.days || !Number.isFinite(result.income) || !Number.isFinite(result.expense)) {
+      throw new ApiError(502, 'TRANSACTION_STATS_UNAVAILABLE', 'Không tải được thống kê giao dịch.');
+    }
+    return result;
   },
 
   transactions: (params: { from?: string; to?: string; walletId?: string } = {}, { allPages = false } = {}) =>

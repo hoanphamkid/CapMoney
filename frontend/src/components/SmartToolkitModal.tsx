@@ -25,60 +25,7 @@ import type { Transaction } from '../services/api';
 import { ALL_CATEGORY_LABELS } from '../constants/categories';
 import { PRO_FEATURES, PRO_SETTINGS_PATH, SHOW_CAPMONEY_PRO } from '../constants/pro';
 import { useAuth } from '../contexts/AuthContext';
-import { loadBudget } from './SpendingLimitModal';
-
-const SAVINGS_KEY = 'capmoney_savings_jar_v1';
-const CHALLENGE_KEY = 'capmoney_challenge30_v1';
-
-export type SavingsJarState = {
-  goalName: string;
-  targetAmount: number;
-  savedAmount: number;
-  history: Array<{ id: string; amount: number; date: string }>;
-};
-
-const defaultGoal: SavingsJarState = {
-  goalName: 'Mục tiêu tự do tài chính',
-  targetAmount: 10_000_000,
-  savedAmount: 0,
-  history: [],
-};
-
-export function loadSavingsJar(): SavingsJarState {
-  try {
-    const raw = localStorage.getItem(SAVINGS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<SavingsJarState>;
-      return {
-        goalName: parsed.goalName || defaultGoal.goalName,
-        targetAmount: parsed.targetAmount || defaultGoal.targetAmount,
-        savedAmount: parsed.savedAmount ?? defaultGoal.savedAmount,
-        history: Array.isArray(parsed.history) ? parsed.history : [],
-      };
-    }
-  } catch {
-    // Ignore storage errors.
-  }
-  return defaultGoal;
-}
-
-export function saveSavingsJar(value: SavingsJarState) {
-  try {
-    localStorage.setItem(SAVINGS_KEY, JSON.stringify(value));
-  } catch {
-    // Ignore storage errors.
-  }
-}
-
-function loadChallenge() {
-  try {
-    const raw = localStorage.getItem(CHALLENGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((day): day is number => Number.isInteger(day) && day >= 1 && day <= 30) : [];
-  } catch {
-    return [];
-  }
-}
+import { useAccountTool } from '../hooks/useAccountTool';
 
 type ToolkitTab = 'overview' | 'challenge' | 'goal' | 'week' | 'split';
 
@@ -95,9 +42,10 @@ export function SmartToolkitModal({ transactions, onClose }: SmartToolkitModalPr
   const [tab, setTab] = useState<ToolkitTab>('challenge');
   const lockedFeature = SHOW_CAPMONEY_PRO && !hasPro && (tab === 'week' || tab === 'split') ? PRO_FEATURES[tab] : null;
   const AccessIcon = hasPro ? ChevronRight : LockKeyhole;
-  const [challengeDays, setChallengeDays] = useState<number[]>(loadChallenge);
-  const [goal, setGoal] = useState<SavingsJarState>(loadSavingsJar);
-  const [goalEditing, setGoalEditing] = useState(false);
+  const challenge = useAccountTool('challenge30');
+  const savings = useAccountTool('savings');
+  const [goalDraft, setGoalDraft] = useState<{ goalName: string; targetAmount: number } | null>(null);
+  const [toolError, setToolError] = useState('');
   const [customDeposit, setCustomDeposit] = useState('');
   const [billTotal, setBillTotal] = useState('450000');
   const [people, setPeople] = useState(4);
@@ -105,7 +53,11 @@ export function SmartToolkitModal({ transactions, onClose }: SmartToolkitModalPr
   const [copied, setCopied] = useState(false);
 
   const today = todayKey();
-  const budget = useMemo(() => loadBudget(), []);
+  const budget = useAccountTool('budget').value;
+  const challengeDays = challenge.value;
+  const goal = savings.value;
+  const challengeDisabled = !challenge.ready || challenge.saving;
+  const savingsDisabled = !savings.ready || savings.saving;
   const challengeTotal = challengeDays.reduce((sum, day) => sum + day * 10_000, 0);
   const challengePercent = Math.round((challengeDays.length / 30) * 100);
   const goalPercent = goal.targetAmount > 0 ? Math.min(100, Math.round((goal.savedAmount / goal.targetAmount) * 100)) : 0;
@@ -142,25 +94,28 @@ export function SmartToolkitModal({ transactions, onClose }: SmartToolkitModalPr
   const totalWithTip = Math.round(numericBill * (1 + tip / 100));
   const perPerson = people > 0 ? Math.ceil(totalWithTip / people / 1000) * 1000 : 0;
 
-  const toggleChallengeDay = (day: number) => {
+  const runToolAction = async (action: () => Promise<unknown>) => {
+    setToolError('');
+    try { await action(); return true; }
+    catch (error) {
+      setToolError(error instanceof Error ? error.message : 'Chưa thể lưu dữ liệu tài khoản.');
+      return false;
+    }
+  };
+
+  const toggleChallengeDay = async (day: number) => {
+    if (challengeDisabled) return;
     const next = challengeDays.includes(day) ? challengeDays.filter(item => item !== day) : [...challengeDays, day].sort((a, b) => a - b);
-    setChallengeDays(next);
-    localStorage.setItem(CHALLENGE_KEY, JSON.stringify(next));
-    navigator.vibrate?.(20);
+    if (await runToolAction(() => challenge.save(next))) navigator.vibrate?.(20);
   };
 
-  const resetChallenge = () => {
-    setChallengeDays([]);
-    localStorage.removeItem(CHALLENGE_KEY);
-  };
-
-  const deposit = (amount: number) => {
-    if (amount <= 0) return;
-    const next = { ...goal, savedAmount: goal.savedAmount + amount, history: [{ id: String(Date.now()), amount, date: today }, ...goal.history].slice(0, 20) };
-    setGoal(next);
-    saveSavingsJar(next);
-    setCustomDeposit('');
-    navigator.vibrate?.([25, 35, 55]);
+  const deposit = async (amount: number) => {
+    if (savingsDisabled || !Number.isSafeInteger(amount) || amount <= 0) return;
+    const next = { ...goal, savedAmount: goal.savedAmount + amount, history: [{ id: crypto.randomUUID(), amount, date: today }, ...goal.history].slice(0, 20) };
+    if (await runToolAction(() => savings.save(next))) {
+      setCustomDeposit('');
+      navigator.vibrate?.([25, 35, 55]);
+    }
   };
 
   const copySplit = async () => {
@@ -209,6 +164,8 @@ export function SmartToolkitModal({ transactions, onClose }: SmartToolkitModalPr
             );
           })}
         </div>
+        {(toolError || (tab === 'goal' ? savings.error : tab === 'challenge' ? challenge.error : '')) &&
+          <p className="capture-error" role="alert">{toolError || (tab === 'goal' ? savings.error : challenge.error)}</p>}
 
         {tab === 'overview' && (
           <div className="cm-toolkit-body cm-toolkit-new-body fade-in">
@@ -247,9 +204,11 @@ export function SmartToolkitModal({ transactions, onClose }: SmartToolkitModalPr
               <div className="cm-story-stat-box expense"><small>Mục tiêu 30 ngày</small><strong>4.650.000đ</strong></div>
             </div>
             <div className="cm-challenge-grid cm-challenge-grid-new">
-              {Array.from({ length: 30 }, (_, index) => index + 1).map(day => <button key={day} type="button" className={`cm-challenge-cell ${challengeDays.includes(day) ? 'done' : ''}`} onClick={() => toggleChallengeDay(day)}><b>{day}</b><small>{(day * 10).toLocaleString('vi-VN')}k</small>{challengeDays.includes(day) && <Check size={12} />}</button>)}
+              {Array.from({ length: 30 }, (_, index) => index + 1).map(day => <button key={day} disabled={challengeDisabled} type="button" className={`cm-challenge-cell ${challengeDays.includes(day) ? 'done' : ''}`} onClick={() => void toggleChallengeDay(day)}><b>{day}</b><small>{(day * 10).toLocaleString('vi-VN')}k</small>{challengeDays.includes(day) && <Check size={12} />}</button>)}
             </div>
-            {challengeDays.length > 0 && <button type="button" className="cm-toolkit-reset" onClick={resetChallenge}><RotateCcw size={14} /> Làm lại thử thách</button>}
+            {challengeDays.length > 0 && <button type="button" className="cm-toolkit-reset" disabled={challengeDisabled} onClick={() => void runToolAction(() => challenge.save([]))}><RotateCcw size={14} /> Làm lại thử thách</button>}
+            {challenge.hasLegacy && <button type="button" className="cm-toolkit-outline-btn" disabled={challengeDisabled}
+              onClick={() => void runToolAction(challenge.importLegacy)}>Chuyển thử thách trên máy vào tài khoản</button>}
           </div>
         )}
 
@@ -262,10 +221,19 @@ export function SmartToolkitModal({ transactions, onClose }: SmartToolkitModalPr
               <div className="cm-challenge-progress"><span style={{ width: `${goalPercent}%` }} /></div>
             </div>
             <div className="cm-toolkit-section-title"><span>Nạp nhanh vào mục tiêu</span><small>Chọn một mức hoặc nhập số riêng</small></div>
-            <div className="cm-goal-quick-grid">{[50_000, 100_000, 200_000, 500_000].map(amount => <button key={amount} type="button" onClick={() => deposit(amount)}><Coins size={14} /> +{amount / 1000}k</button>)}</div>
-            <div className="cm-goal-input-row"><input className="cm-cat-input" inputMode="numeric" placeholder="Nhập số tiền..." value={customDeposit ? Number(customDeposit).toLocaleString('vi-VN') : ''} onChange={event => setCustomDeposit(event.target.value.replace(/[^0-9]/g, ''))} /><button type="button" className="cm-toolkit-primary-btn" onClick={() => deposit(Number(customDeposit) || 0)}><Plus size={15} /> Nạp tiền</button></div>
-            <button type="button" className="cm-toolkit-outline-btn" onClick={() => setGoalEditing(value => !value)}><Pencil size={14} /> {goalEditing ? 'Đóng chỉnh sửa mục tiêu' : 'Đổi tên hoặc số tiền mục tiêu'}</button>
-            {goalEditing && <div className="cm-goal-edit"><label>Tên mục tiêu<input value={goal.goalName} onChange={event => { const next = { ...goal, goalName: event.target.value }; setGoal(next); saveSavingsJar(next); }} /></label><label>Số tiền đích<input inputMode="numeric" value={goal.targetAmount.toLocaleString('vi-VN')} onChange={event => { const next = { ...goal, targetAmount: Number(event.target.value.replace(/[^0-9]/g, '')) || 0 }; setGoal(next); saveSavingsJar(next); }} /></label></div>}
+            <div className="cm-goal-quick-grid">{[50_000, 100_000, 200_000, 500_000].map(amount => <button key={amount} type="button" disabled={savingsDisabled} onClick={() => void deposit(amount)}><Coins size={14} /> +{amount / 1000}k</button>)}</div>
+            <div className="cm-goal-input-row"><input className="cm-cat-input" inputMode="numeric" placeholder="Nhập số tiền..." value={customDeposit ? Number(customDeposit).toLocaleString('vi-VN') : ''} onChange={event => setCustomDeposit(event.target.value.replace(/[^0-9]/g, '').slice(0, 13))} /><button type="button" className="cm-toolkit-primary-btn" disabled={savingsDisabled} onClick={() => void deposit(Number(customDeposit) || 0)}><Plus size={15} /> Nạp tiền</button></div>
+            <button type="button" className="cm-toolkit-outline-btn" disabled={savingsDisabled}
+              onClick={() => setGoalDraft(goalDraft ? null : { goalName: goal.goalName, targetAmount: goal.targetAmount })}><Pencil size={14} /> {goalDraft ? 'Đóng chỉnh sửa mục tiêu' : 'Đổi tên hoặc số tiền mục tiêu'}</button>
+            {goalDraft && <div className="cm-goal-edit">
+              <label>Tên mục tiêu<input maxLength={100} value={goalDraft.goalName} onChange={event => setGoalDraft({ ...goalDraft, goalName: event.target.value })} /></label>
+              <label>Số tiền đích<input inputMode="numeric" value={goalDraft.targetAmount.toLocaleString('vi-VN')} onChange={event => setGoalDraft({ ...goalDraft, targetAmount: Number(event.target.value.replace(/[^0-9]/g, '').slice(0, 13)) || 0 })} /></label>
+              <button type="button" className="cm-toolkit-primary-btn" disabled={savingsDisabled || !goalDraft.goalName.trim()} onClick={() => {
+                void runToolAction(() => savings.save({ ...goal, ...goalDraft })).then(ok => { if (ok) setGoalDraft(null); });
+              }}>Lưu mục tiêu</button>
+            </div>}
+            {savings.hasLegacy && <button type="button" className="cm-toolkit-outline-btn" disabled={savingsDisabled}
+              onClick={() => void runToolAction(savings.importLegacy)}>Chuyển hũ trên máy vào tài khoản</button>}
           </div>
         )}
 

@@ -13,6 +13,7 @@ import { TransactionModel } from '../models/Transaction.js';
 import { signAccessToken } from '../utils/jwt.js';
 import { logger } from '../middleware/error.js';
 import { env } from '../config/env.js';
+import { captureAccount } from '../services/backupService.js';
 
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -66,6 +67,63 @@ function postReceipt() {
     .attach('image', photo, { filename: 'receipt.jpg', contentType: 'image/jpeg' });
 }
 
+describe('AI receipt illustrations', () => {
+  it('requires an authenticated session and a configured provider key', async ({ onTestFinished }) => {
+    const original = env.OPENAI_API_KEY;
+    onTestFinished(() => { env.OPENAI_API_KEY = original; });
+    env.OPENAI_API_KEY = undefined;
+    const provider = vi.spyOn(globalThis, 'fetch');
+    const endpoint = '/api/transaction-illustrations';
+    expect((await request(app).post(endpoint).send({ term: 'bim bim' })).status).toBe(401);
+    const unavailable = await request(app).post(endpoint).set('Cookie', cookie).send({ term: 'bim bim' });
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body.error.code).toBe('IMAGE_GENERATION_UNAVAILABLE');
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it('requests two styles using only the entered subject and returns previews', async ({ onTestFinished }) => {
+    const original = env.OPENAI_API_KEY;
+    onTestFinished(() => { env.OPENAI_API_KEY = original; });
+    env.OPENAI_API_KEY = 'test-image-generation-key';
+    const base64 = photo.toString('base64');
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ data: [{ b64_json: base64 }] }),
+    );
+    const result = await request(app).post('/api/transaction-illustrations').set('Cookie', cookie)
+      .send({ term: ' bim bim ', note: 'private bank transfer details', amount: 10000 });
+    expect(result.status).toBe(200);
+    expect(result.headers['cache-control']).toBe('no-store');
+    expect(result.body.images).toEqual([{ style: 'photo', base64 }, { style: 'illustration', base64 }]);
+    expect(provider).toHaveBeenCalledTimes(2);
+    const prompts = provider.mock.calls.map(([url, options]) => {
+      expect(url).toBe('https://api.openai.com/v1/images/generations');
+      expect(options?.headers).toMatchObject({ Authorization: 'Bearer test-image-generation-key' });
+      const payload = JSON.parse(String(options?.body));
+      expect(payload).toMatchObject({ n: 1, output_format: 'webp' });
+      expect(payload.prompt).toContain('"bim bim"');
+      expect(payload.prompt).not.toContain('private bank transfer details');
+      return payload.prompt;
+    });
+    expect(prompts[0]).not.toBe(prompts[1]);
+  });
+
+  it.for([
+    { code: 'credit_balance_exhausted', type: 'insufficient_quota', status: 402, appCode: 'IMAGE_GENERATION_BILLING', message: 'hết số dư' },
+    { code: 'rate_limit_exceeded', type: 'rate_limit_error', status: 429, appCode: 'IMAGE_GENERATION_RATE_LIMIT', message: 'giới hạn số lượt' },
+  ])('reports $code from the provider as $appCode', async ({ code, type, status, appCode, message }, { onTestFinished }) => {
+    const original = env.OPENAI_API_KEY;
+    onTestFinished(() => { env.OPENAI_API_KEY = original; });
+    env.OPENAI_API_KEY = 'test-image-generation-key';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ error: { code, type } }, { status: 429 }),
+    );
+    const result = await request(app).post('/api/transaction-illustrations').set('Cookie', cookie)
+      .send({ term: 'bim bim' });
+    expect(result.status).toBe(status);
+    expect(result.body.error).toMatchObject({ code: appCode, message: expect.stringContaining(message) });
+  });
+});
+
 describe('transaction date range', () => {
   it('paginates matching transactions with both endpoints included', async ({ onTestFinished }) => {
     const owner = await UserModel.create({ email: 'range-owner@example.test', name: 'Owner', passwordHash: 'test-only' });
@@ -92,6 +150,16 @@ describe('transaction date range', () => {
     expect(second.status).toBe(200);
     expect(second.body.transactions).toMatchObject([{ dateKey: from }]);
     expect(second.body.nextCursor).toBeNull();
+    const unbounded = await request(app).get('/api/transactions').set('Cookie', access).query({ cursor: 'start' });
+    expect(unbounded.status).toBe(200);
+    expect(unbounded.body.transactions).toHaveLength(500);
+    const rest = await request(app).get('/api/transactions').set('Cookie', access).query({ cursor: unbounded.body.nextCursor });
+    expect(rest.body.transactions).toHaveLength(3);
+    const summary = await request(app).get('/api/transactions/stats').set('Cookie', access).query({ from, to });
+    expect(summary.body).toMatchObject({ income: 0, expense: 50100, count: 501, noPhoto: 501, days: {
+      [from]: { expense: 100, count: 1 }, [to]: { expense: 50000, count: 500 },
+    } });
+    expect((await request(app).get('/api/transactions/stats').set('Cookie', access).query({ from, to, search: '.*' })).body.count).toBe(0);
   });
 });
 
@@ -137,7 +205,10 @@ describe('receipt transaction storage', () => {
     expect(saved.body.imageUrl).not.toBe(before.body.transaction.imageUrl);
 
     const after = await request(app).get(url).set('Cookie', cookie);
-    expect(after.body.transaction).toEqual({ ...before.body.transaction, imageUrl: saved.body.imageUrl, imageMimeType: 'image/png' });
+    expect(after.body.transaction).toEqual({
+      ...before.body.transaction, imageUrl: saved.body.imageUrl, imageMimeType: 'image/png',
+      revision: before.body.transaction.revision + 1,
+    });
     expect((await request(app).get(saved.body.imageUrl).set('Cookie', cookie)).body).toEqual(replacement);
     const calendar = await request(app).get(`/api/calendar/day/${after.body.transaction.dateKey}`).set('Cookie', cookie);
     expect(calendar.body.transactions).toContainEqual(expect.objectContaining({ id: transactionId, source: 'webhook_mbbank', imageUrl: saved.body.imageUrl }));
@@ -187,6 +258,32 @@ describe('receipt transaction storage', () => {
     expect((await WalletModel.findById(destination._id).lean())!.balanceMinor).toBe(2000000);
   });
 
+  it('keeps AI provenance on a saved illustration until the image is replaced', async () => {
+    const created = await postReceipt();
+    expect(created.status).toBe(201);
+    const id = created.body.transaction.id;
+    const edit = () => request(app).put(`/api/transactions/${id}`).set('Cookie', cookie)
+      .field('type', 'expense').field('amount', '3000').field('categoryId', 'food')
+      .field('walletId', walletId).field('transactionDate', '2026-11-13');
+    const saved = await edit().field('imageOrigin', 'ai')
+      .attach('image', photo, { filename: 'minh-hoa.webp', contentType: 'image/webp' });
+    expect(saved.status).toBe(200);
+    expect(saved.body.transaction.imageOrigin).toBe('ai');
+    expect((await edit().field('note', 'Bim bim')).body.transaction.imageOrigin).toBe('ai');
+    const calendar = await request(app).get('/api/calendar/day/2026-11-13').set('Cookie', cookie);
+    expect(calendar.body.transactions).toContainEqual(expect.objectContaining({ id, imageOrigin: 'ai' }));
+    const row = await TransactionModel.findById(id).lean();
+    const backup = await captureAccount(String(row!.userId), {});
+    expect(backup.transactions).toContainEqual(expect.objectContaining({ id, imageOrigin: 'ai' }));
+
+    const replaced = await request(app).patch(`/api/transactions/${id}/image`).set('Cookie', cookie)
+      .attach('image', photo, { filename: 'receipt.jpg', contentType: 'image/jpeg' });
+    expect(replaced.status).toBe(200);
+    const after = await request(app).get(`/api/transactions/${id}`).set('Cookie', cookie);
+    expect(after.body.transaction.imageOrigin).toBeUndefined();
+    expect((await request(app).delete(`/api/transactions/${id}`).set('Cookie', cookie)).status).toBe(204);
+  });
+
   it('transfers funds atomically and prevents concurrent transfers from overspending', async () => {
     const owner = (await WalletModel.findById(walletId).lean())!.userId;
     const [source, destination] = await WalletModel.create([
@@ -206,6 +303,35 @@ describe('receipt transaction storage', () => {
     expect((await request(app).delete(`/api/transactions/${created.body.transaction.id}`).set('Cookie', cookie)).status).toBe(204);
     expect((await WalletModel.findById(source._id).lean())!.balanceMinor).toBe(1000000);
     expect((await WalletModel.findById(destination._id).lean())!.balanceMinor).toBe(0);
+  });
+
+  it('rejects an overdraft and concurrent edits based on the same transfer revision', async () => {
+    const owner = (await WalletModel.findById(walletId).lean())!.userId;
+    const [source, destination] = await WalletModel.create([
+      { userId: owner, name: 'Edit source', type: 'cash', balanceMinor: 1000000 },
+      { userId: owner, name: 'Edit destination', type: 'cash', balanceMinor: 0 },
+    ]);
+    const fields = {
+      type: 'transfer', walletId: String(source._id), toWalletId: String(destination._id), transactionDate: '2026-11-13',
+    };
+    const created = await request(app).post('/api/transactions').set('Cookie', cookie).send({ ...fields, amount: 7000 });
+    expect(created.status).toBe(201);
+    const path = '/api/transactions/' + created.body.transaction.id;
+    const edit = (amount: number, expectedRevision = 0) => request(app).put(path).set('Cookie', cookie).send({ ...fields, amount, expectedRevision });
+    const overdraft = await edit(11000);
+    expect(overdraft.body.error.code).toBe('INSUFFICIENT_BALANCE');
+    expect((await WalletModel.findById(source._id).lean())!.balanceMinor).toBe(300000);
+    expect((await WalletModel.findById(destination._id).lean())!.balanceMinor).toBe(700000);
+    const competing = await Promise.all([edit(8000), edit(8500)]);
+    expect(competing.map(result => result.status).sort()).toEqual([200, 409]);
+    expect(competing.find(result => result.status === 409)?.body.error.code).toBe('TRANSACTION_CONFLICT');
+    const saved = competing.find(result => result.status === 200)!.body.transaction;
+    expect(saved.revision).toBe(1);
+    expect((await WalletModel.findById(source._id).lean())!.balanceMinor).toBe(1000000 - saved.amountMinor);
+    expect((await WalletModel.findById(destination._id).lean())!.balanceMinor).toBe(saved.amountMinor);
+    expect((await edit(7500)).status).toBe(409);
+    expect((await request(app).delete(path).set('Cookie', cookie).query({ expectedRevision: 0 })).status).toBe(409);
+    expect((await request(app).delete(path).set('Cookie', cookie).query({ expectedRevision: 1 })).status).toBe(204);
   });
 });
 

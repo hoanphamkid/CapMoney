@@ -33,6 +33,7 @@ export const ALL_CATEGORY_LABELS: Record<string, string> = {
   ...INCOME_CATEGORY_LABELS,
   ...Object.fromEntries(LEGACY_BEAUTY_CATEGORY_IDS.map(id => [id, 'Làm đẹp'])),
   transfer: 'Chuyển ví',
+  loan: 'Vay & cho mượn',
 };
 export const TRANSACTION_CATEGORIES: CategoryOption[] = [...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES.filter(item => !EXPENSE_CATEGORIES.some(expense => expense.id === item.id))];
 

@@ -13,11 +13,11 @@ async function openWorkspace(page: Page) {
     { id: 'salary', type: 'income', amount: 1000000, note: 'Lương tuần', categoryId: 'salary', walletId: bankId, toWalletId: '', imageUrl: photo },
     { id: 'other', type: 'expense', amount: 80000, note: 'Momo', categoryId: 'other', walletId: bankId, toWalletId: '', imageUrl: null },
     { id: 'transfer', type: 'transfer', amount: 10000, note: 'Nạp tài khoản', categoryId: 'transfer', walletId: cashId, toWalletId: bankId, imageUrl: null },
-  ].map((row, index) => ({ ...row, amountMinor: row.amount * 100, dateKey: '2026-11-13', transactionTime: `09:${String(index * 10).padStart(2, '0')}:00`, source: 'manual', status: 'posted' }));
+  ].map((row, index) => ({ ...row, amountMinor: row.amount * 100, dateKey: '2026-11-13', transactionTime: `09:${String(index * 10).padStart(2, '0')}:00`, source: 'manual', status: 'posted', revision: 2 }));
   let transfers = 0;
   let walletCreates = 0;
   await page.route('**/api/**', async route => {
-    const path = new URL(route.request().url()).pathname;
+    const { pathname: path, searchParams } = new URL(route.request().url());
     if (path === '/api/auth/me') return route.fulfill({ json: { user: { id: 'owner', email: 'owner@example.test', name: 'Minh Anh', role: 'user' }, profile: {} } });
     if (path === '/api/wallets') {
       if (route.request().method() === 'POST') {
@@ -36,10 +36,22 @@ async function openWorkspace(page: Page) {
         const destination = wallets.find(wallet => wallet.id === field('toWalletId'))!;
         transfers++;
         source.balance -= amount; destination.balance += amount;
-        const transaction = { id: `transfer-${transfers}`, type: 'transfer', amount, amountMinor: amount * 100, note: field('note'), categoryId: 'transfer', walletId: source.id, toWalletId: destination.id, dateKey: '2026-11-13', transactionTime: '12:00:00', source: 'manual', status: 'posted', imageUrl: null };
+        const transaction = { id: `transfer-${transfers}`, type: 'transfer', amount, amountMinor: amount * 100, note: field('note'), categoryId: 'transfer', walletId: source.id, toWalletId: destination.id, dateKey: '2026-11-13', transactionTime: '12:00:00', source: 'manual', status: 'posted', imageUrl: null, revision: 0 };
         rows.push(transaction); return route.fulfill({ status: 201, json: { transaction } });
       }
-      return route.fulfill({ json: { transactions: rows } });
+      if (searchParams.get('cursor') === 'start') return route.fulfill({ json: { transactions: rows.slice(0, 2), nextCursor: 'last' } });
+      expect(searchParams.get('cursor')).toBe('last');
+      return route.fulfill({ json: { transactions: rows.slice(2), nextCursor: null } });
+    }
+    if (path === '/api/transactions/transfer' && route.request().method() === 'PUT') {
+      const body = route.request().postData() ?? '';
+      expect(body).toContain('name="expectedRevision"\r\n\r\n2');
+      expect(body).toContain('name="toWalletId"\r\n\r\n' + bankId);
+      const transaction = rows.find(row => row.id === 'transfer')!;
+      transaction.amount = 25000;
+      transaction.amountMinor = 2500000;
+      transaction.revision++;
+      return route.fulfill({ json: { transaction } });
     }
     return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'Not found' } } });
   });
@@ -63,6 +75,17 @@ test('filters each wallet and finds incomplete receipts without a monthly statis
   await page.getByLabel('Tìm giao dịch').fill('ca phe');
   await expect(page.locator('.ledger-row')).toHaveCount(1);
   await expect(page.locator('.ledger-row')).toContainText('Cà phê sáng');
+});
+
+test('opens and edits a transfer from its journal entry using the loaded revision', async ({ page }) => {
+  await openWorkspace(page);
+  await page.locator('.ledger-row').filter({ hasText: 'Nạp tài khoản' }).click();
+  await page.getByRole('button', { name: 'Sửa chi tiết' }).click();
+  await expect(page.getByLabel('Từ ví')).toHaveValue(cashId);
+  await expect(page.getByLabel('Đến ví')).toHaveValue(bankId);
+  await page.getByLabel('Số tiền chuyển').fill('25000');
+  await page.getByRole('button', { name: 'Lưu khoản chuyển' }).click();
+  await expect(page.locator('.ledger-row').filter({ hasText: 'Nạp tài khoản' })).toContainText('25.000');
 });
 
 test('creates a wallet with an opening balance without changing the existing wallets', async ({ page }) => {
@@ -160,7 +183,7 @@ test('transfers between selected wallets and refreshes their balances', async ({
   expect(state.transfers()).toBe(1);
   await page.locator('.ledger-row').filter({ hasText: 'Rút tiền mặt' }).click();
   await expect(page.locator('.expense-detail .detail-kind')).toHaveText('Chuyển ví');
-  await expect(page.getByRole('button', { name: 'Sửa chi tiết' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Sửa chi tiết' })).toBeVisible();
   await expect(page.locator('.detail-meta')).toContainText('Từ ví: MB Bank');
   await expect(page.locator('.detail-meta')).toContainText('Đến ví: Tiền mặt');
 });

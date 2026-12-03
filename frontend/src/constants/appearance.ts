@@ -1,6 +1,18 @@
 export type ColorMode = 'light' | 'dark';
 export type AppearanceMode = ColorMode | 'theme';
-export type WalkingPetChoice = 'cat' | 'dog' | 'both' | 'off';
+export const WALKING_PETS = [
+  { id: 'cat', label: 'Mèo' }, { id: 'dog', label: 'Cún' }, { id: 'rabbit', label: 'Thỏ' }, { id: 'fox', label: 'Cáo' },
+  { id: 'panda', label: 'Gấu trúc' }, { id: 'duck', label: 'Vịt' }, { id: 'frog', label: 'Ếch' }, { id: 'turtle', label: 'Rùa' },
+] as const;
+export type WalkingPet = typeof WALKING_PETS[number]['id'];
+export type WalkingPetChoice = WalkingPet | 'both' | 'all' | 'off';
+
+export const WEATHER_EFFECTS = [
+  { id: 'clouds', label: 'Mây trôi' }, { id: 'snow', label: 'Tuyết rơi' }, { id: 'sun', label: 'Nắng' },
+  { id: 'rain', label: 'Mưa' }, { id: 'fog', label: 'Sương mù' }, { id: 'stars', label: 'Đêm sao' },
+  { id: 'leaves', label: 'Lá rơi' }, { id: 'rainbow', label: 'Cầu vồng' }, { id: 'off', label: 'Tắt' },
+] as const;
+export type WeatherEffect = typeof WEATHER_EFFECTS[number]['id'];
 export const APPEARANCE_RESTORED = 'capmoney:appearance-restored';
 export const MAX_WALLPAPER_DATA_LENGTH = 450_000;
 export const MAX_WALLPAPER_BLUR = 24;
