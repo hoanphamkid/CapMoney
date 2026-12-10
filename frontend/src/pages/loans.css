@@ -120,6 +120,7 @@
 .loans-row-balance { text-align: right; }
 .loans-row strong { font-size: .875rem; overflow-wrap: anywhere; }
 .loans-row small, .loans-row-chevron { color: var(--loan-muted); font-size: .75rem; line-height: 1.3; }
+.loans-row-content time { white-space: nowrap; }
 
 .loans-dialog {
   width: min(calc(100% - 24px), 430px);

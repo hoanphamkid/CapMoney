@@ -20,7 +20,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, api, type Wallet } from '../services/api';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '../constants/categories';
-import { scanReceiptImage } from '../utils/receiptOcr';
+import { scanReceiptImage, type OcrScanResult } from '../utils/receiptOcr';
 import { CameraView } from './CameraView';
 import { ImageCropModal } from './ImageCropModal';
 import { useAuth } from '../contexts/AuthContext';
@@ -65,10 +65,10 @@ export function ExpenseCapture({
   const { user } = useAuth();
   const { phoPrice, milkTeaPrice } = useSpendingReferencePrices(user?.email ?? '');
   const [step, setStep] = useState<'camera' | 'form'>('camera');
-  const [type, setType] = useState<'expense' | 'income'>(initialType);
-  const [expr, setExpr] = useState(''); // calculator expression or plain digits
-  const [note, setNote] = useState('');
-  const [category, setCategory] = useState(initialType === 'income' ? 'salary' : 'food');
+  const [chosenType, setChosenType] = useState<'expense' | 'income'>();
+  const [enteredExpr, setEnteredExpr] = useState<string | null>(null);
+  const [enteredNote, setEnteredNote] = useState<string | null>(null);
+  const [chosenCategory, setChosenCategory] = useState<string>();
   const [dateKey, setDateKey] = useState(selectedDate || todayKey());
   const [walletId, setWalletId] = useState(defaultWalletId && defaultWalletId !== 'all' ? defaultWalletId : '');
   const [wallets, setWallets] = useState<Wallet[]>([]);
@@ -77,9 +77,9 @@ export function ExpenseCapture({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [ocrScanning, setOcrScanning] = useState(false);
-  const [ocrCandidates, setOcrCandidates] = useState<number[]>([]);
+  const [ocrResult, setOcrResult] = useState<OcrScanResult | null>(null);
   const [showCandidates, setShowCandidates] = useState(false);
-  const [ocrAutoFilled, setOcrAutoFilled] = useState(false);
+  const [voiceAmountFilled, setVoiceAmountFilled] = useState(false);
   const [listening, setListening] = useState(false);
   const [keypadOpen, setKeypadOpen] = useState(true);
   const [celebrate, setCelebrate] = useState(false);
@@ -88,9 +88,11 @@ export function ExpenseCapture({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dateInputRef = useRef<HTMLInputElement>(null);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ocrVersion = useRef(0);
 
   useEffect(() => () => {
     if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    ocrVersion.current++;
   }, []);
 
   const previewUrl = useMemo(() => (image ? URL.createObjectURL(image) : ''), [image]);
@@ -125,56 +127,67 @@ export function ExpenseCapture({
     };
   }, []);
 
-  // Automatically scan numbers on captured/selected bill photo
   const triggerOcrScan = async (targetFile: File, forceOverwrite = false) => {
+    const version = ++ocrVersion.current;
     setOcrScanning(true);
-    setOcrAutoFilled(false);
+    setShowCandidates(false);
     try {
       const result = await scanReceiptImage(targetFile);
-      setOcrCandidates(result.candidates);
+      if (version !== ocrVersion.current) return;
+      setOcrResult(result);
       if (result.bestAmount > 0) {
-        setExpr(current => {
-          if (forceOverwrite || !current || current === '0') {
-            setOcrAutoFilled(true);
-            if (navigator.vibrate) navigator.vibrate(45);
-            return String(result.bestAmount);
-          }
-          return current;
-        });
-      }
-      if (result.suggestedType) {
-        setType(result.suggestedType);
-      }
-      if (result.suggestedCategory) {
-        setCategory(result.suggestedCategory);
-      }
-      if (result.suggestedNote) {
-        setNote(current => current || result.suggestedNote || '');
+        if (forceOverwrite) setEnteredExpr(current => current === enteredExpr ? null : current);
+        if (forceOverwrite || !enteredExpr || enteredExpr === '0') navigator.vibrate?.(45);
       }
     } finally {
-      setOcrScanning(false);
+      if (version === ocrVersion.current) setOcrScanning(false);
     }
   };
 
-  useEffect(() => {
-    if (!image) {
-      setOcrCandidates([]);
+  function updateBillPhoto(file: File | null) {
+    setImage(file);
+    setOcrResult(null);
+    setVoiceAmountFilled(false);
+    if (file) {
+      setEnteredExpr(current => current && current !== '0' ? current : null);
+      void triggerOcrScan(file);
+    } else {
+      ocrVersion.current++;
       setOcrScanning(false);
-      return;
+      setShowCandidates(false);
     }
-    void triggerOcrScan(image, false);
-  }, [image]);
+  }
+
+  function acceptCameraPhoto(file: File) {
+    updateBillPhoto(file);
+    setCapturedTime(new Date().toTimeString().slice(0, 5));
+    setStep('form');
+  }
+
+  function resetForCamera() {
+    updateBillPhoto(null);
+    setEnteredExpr(null);
+    setEnteredNote(null);
+    setMoodStamp('');
+    setError('');
+    setStep('camera');
+  }
+
+  const type = chosenType ?? ocrResult?.suggestedType ?? initialType;
+  const categories = type === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+  const preferredCategory = chosenCategory ?? ocrResult?.suggestedCategory;
+  const category = categories.find(item => item.id === preferredCategory)?.id ?? categories[0].id;
+  const detectedExpr = ocrResult?.bestAmount ? String(ocrResult.bestAmount) : '';
+  const ocrCandidates = ocrResult?.candidates ?? [];
+  const expr = enteredExpr ?? detectedExpr;
+  const note = enteredNote ?? ocrResult?.suggestedNote ?? '';
+  const amountHighlighted = voiceAmountFilled || (enteredExpr === null && Boolean(detectedExpr));
 
   const switchType = (nextType: 'expense' | 'income') => {
-    setType(nextType);
-    if (nextType === 'income' && !INCOME_CATEGORIES.some(item => item.id === category)) {
-      setCategory('salary');
-    } else if (nextType === 'expense' && !EXPENSE_CATEGORIES.some(item => item.id === category)) {
-      setCategory('food');
-    }
+    setChosenType(nextType);
+    const nextCategories = nextType === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    if (!nextCategories.some(item => item.id === category)) setChosenCategory(undefined);
   };
-
-  const categories = type === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
 
   const evaluateExpression = (raw: string): number => {
     const cleaned = raw.replace(/[^0-9+\-*/.]/g, '');
@@ -267,14 +280,14 @@ export function ExpenseCapture({
         if (!transcript) return;
         const parsedAmt = parseAmountFromNote(transcript);
         if (parsedAmt > 0) {
-          setExpr(String(parsedAmt));
-          setOcrAutoFilled(true);
+          setEnteredExpr(String(parsedAmt));
+          setVoiceAmountFilled(true);
           if (navigator.vibrate) navigator.vibrate([30, 50]);
         }
         const cleanedNote = transcript
           .replace(/(\d+(?:[.,]\d+)?)\s*(k|nghin|nghìn|ngàn|tr|trieu|triệu|củ|đ|d|vnd)/gi, '')
           .trim();
-        setNote(cleanedNote || transcript);
+        setEnteredNote(cleanedNote || transcript);
       };
       rec.start();
     } catch {
@@ -284,19 +297,20 @@ export function ExpenseCapture({
 
   const handleKeyPress = (key: string) => {
     setError('');
-    setOcrAutoFilled(false);
+    setVoiceAmountFilled(false);
     if (navigator.vibrate) navigator.vibrate(12);
 
     if (key === 'C') {
-      setExpr('');
+      setEnteredExpr('');
       return;
     }
     if (key === 'BACK') {
-      setExpr(prev => prev.slice(0, -1));
+      setEnteredExpr(current => (current ?? detectedExpr).slice(0, -1));
       return;
     }
     if (['+', '-', '*', '/'].includes(key)) {
-      setExpr(prev => {
+      setEnteredExpr(current => {
+        const prev = current ?? detectedExpr;
         if (!prev) return '';
         if (/[+\-*/]$/.test(prev)) {
           return prev.slice(0, -1) + key;
@@ -306,7 +320,8 @@ export function ExpenseCapture({
       return;
     }
     if (key === '000') {
-      setExpr(prev => {
+      setEnteredExpr(current => {
+        const prev = current ?? detectedExpr;
         if (!prev || prev === '0') return '';
         if (/[+\-*/]$/.test(prev)) return prev;
         return prev + '000';
@@ -314,7 +329,8 @@ export function ExpenseCapture({
       return;
     }
     // Digit 0-9
-    setExpr(prev => {
+    setEnteredExpr(current => {
+      const prev = current ?? detectedExpr;
       if (prev === '0') return key;
       if (prev.length >= 15) return prev;
       return prev + key;
@@ -328,7 +344,7 @@ export function ExpenseCapture({
       const guessed = parseAmountFromNote(note);
       if (guessed > 0) {
         numericAmount = guessed;
-        setExpr(String(guessed));
+        setEnteredExpr(String(guessed));
       }
     }
     if (!numericAmount) {
@@ -363,11 +379,7 @@ export function ExpenseCapture({
       });
       if (navigator.vibrate) navigator.vibrate([35, 50, 75]);
       if (keepOpenForNextShot) {
-        setExpr('');
-        setNote('');
-        setMoodStamp('');
-        setImage(null);
-        setStep('camera');
+        resetForCamera();
       } else {
         setCelebrate(true);
         savedTimerRef.current = setTimeout(() => {
@@ -388,7 +400,7 @@ export function ExpenseCapture({
         onCancel={() => setPendingCropFile(null)}
         onConfirm={cropped => {
           setPendingCropFile(null);
-          setImage(cropped);
+          updateBillPhoto(cropped);
         }}
       />
     );
@@ -397,16 +409,8 @@ export function ExpenseCapture({
   if (step === 'camera') {
     return (
       <CameraView
-        onCaptured={file => {
-          setImage(file);
-          setCapturedTime(new Date().toTimeString().slice(0, 5));
-          setStep('form');
-        }}
-        onSelected={file => {
-          setImage(file);
-          setCapturedTime(new Date().toTimeString().slice(0, 5));
-          setStep('form');
-        }}
+        onCaptured={acceptCameraPhoto}
+        onSelected={acceptCameraPhoto}
         onManual={() => setStep('form')}
         onClose={onClose}
       />
@@ -448,9 +452,9 @@ export function ExpenseCapture({
             <button
               type="button"
               className="cm-pill-btn"
+              disabled={saving || celebrate}
               onClick={() => {
-                setImage(null);
-                setStep('camera');
+                resetForCamera();
               }}
             >
               Hủy
@@ -466,6 +470,7 @@ export function ExpenseCapture({
                 <button
                   type="button"
                   className="cm-pill-btn"
+                  disabled={saving || celebrate}
                   onClick={() => setPendingCropFile(image)}
                   title="Cắt hoặc xoay lại ảnh"
                 >
@@ -481,7 +486,7 @@ export function ExpenseCapture({
 
           {/* Translucent ("mờ mờ") Frosted Glass Entry Box at Bottom of Photo */}
           <div
-            className={`cm-entry-card frosted-glass ${type} ${ocrAutoFilled ? 'ocr-pop' : ''}`}
+            className={`cm-entry-card frosted-glass ${type} ${amountHighlighted ? 'ocr-pop' : ''}`}
             onClick={() => setKeypadOpen(true)}
           >
             <div className="cm-amount-row">
@@ -512,7 +517,7 @@ export function ExpenseCapture({
                 onFocus={() => setKeypadOpen(false)}
                 onChange={event => {
                   setError('');
-                  setNote(event.target.value);
+                  setEnteredNote(event.target.value);
                 }}
                 placeholder={listening ? '🎙️ Đang nghe...' : 'Thêm chi tiết'}
                 onKeyDown={event => {
@@ -552,6 +557,7 @@ export function ExpenseCapture({
           <button
             type="button"
             className={`cm-auto-detect-pill ${ocrScanning ? 'scanning' : ''}`}
+            disabled={!image || ocrScanning || saving || celebrate}
             onClick={() => {
               if (ocrCandidates.length > 1) {
                 setShowCandidates(v => !v);
@@ -566,7 +572,9 @@ export function ExpenseCapture({
                 ? 'Đang nhận diện số...'
                 : ocrCandidates.length > 1
                   ? `Tự động nhận diện (${ocrCandidates.length} số)`
-                  : 'Tự động nhận diện'}
+                  : ocrResult && !ocrCandidates.length
+                    ? 'Chưa nhận diện được số tiền'
+                    : 'Tự động nhận diện'}
             </span>
           </button>
 
@@ -578,7 +586,9 @@ export function ExpenseCapture({
                   type="button"
                   className={`cm-ocr-candidate-chip ${rawNumericAmount === val ? 'active' : ''}`}
                   onClick={() => {
-                    setExpr(String(val));
+                    setOcrResult(current => current && { ...current, bestAmount: val });
+                    setEnteredExpr(null);
+                    setVoiceAmountFilled(false);
                     setShowCandidates(false);
                     if (navigator.vibrate) navigator.vibrate(25);
                   }}
@@ -594,7 +604,10 @@ export function ExpenseCapture({
         <div className="cm-capture-selects">
           <label className="cm-select-pill">
             <ShoppingCart key={category} size={15} className="cm-selection-feedback" aria-hidden="true" />
-            <select aria-label="Danh mục giao dịch" value={category} onChange={event => setCategory(event.target.value)}>
+            <select aria-label="Danh mục giao dịch" value={category} onChange={event => {
+              setChosenType(type);
+              setChosenCategory(event.target.value);
+            }}>
               {categories.map(item => (
                 <option key={item.id} value={item.id}>
                   {item.label}
@@ -742,7 +755,7 @@ export function ExpenseCapture({
               disabled={saving || celebrate}
               onClick={() => {
                 if (hasOperator) {
-                  setExpr(String(evaluateExpression(expr)));
+                  setEnteredExpr(String(evaluateExpression(expr)));
                 } else {
                   void saveTransaction(false);
                 }
@@ -771,6 +784,7 @@ export function ExpenseCapture({
               <button
                 type="button"
                 className="cm-circle-action secondary"
+                disabled={saving || celebrate}
                 onClick={() => fileInputRef.current?.click()}
                 aria-label="Chọn ảnh từ album"
               >
@@ -798,7 +812,7 @@ export function ExpenseCapture({
                   if (rawNumericAmount > 0) {
                     void saveTransaction(true);
                   } else {
-                    setStep('camera');
+                    resetForCamera();
                   }
                 }}
                 aria-label="Lưu và chụp thêm"
@@ -815,6 +829,7 @@ export function ExpenseCapture({
           type="file"
           accept="image/jpeg,image/png,image/webp"
           className="visually-hidden"
+          disabled={saving || celebrate}
           onChange={event => {
             const file = event.target.files?.[0];
             if (file) setPendingCropFile(file);

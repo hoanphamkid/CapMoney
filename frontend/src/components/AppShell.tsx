@@ -6,11 +6,12 @@ import { useAppTheme } from '../contexts/ThemeContext';
 import { wallpaperFilter } from '../constants/appearance';
 import { useBankRealtime, type BankEvent } from '../hooks/useBankRealtime';
 import { BottomDock } from './BottomDock';
+import { LiveClock } from './LiveClock';
 import { WalkingPets } from './WalkingPets';
 import { WeatherScene } from './WeatherScene';
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { registrationMessage, dismissRegistrationMessage } = useAuth();
+  const { profile, registrationMessage, dismissRegistrationMessage } = useAuth();
   const { pathname } = useLocation();
   const isCalendar = /^\/app(?:\/calendar)?\/?$/i.test(pathname);
   const isAdmin = /^\/admin\/?$/i.test(pathname);
@@ -31,6 +32,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         style={{ '--wallpaper-bleed': `${pageWallpaper.blur * 2}px` } as CSSProperties}>
         <img src={pageWallpaper.src} alt="" style={{ filter: wallpaperFilter(pageWallpaper) }} />
       </div>}
+      <LiveClock timezone={profile?.timezone} />
       <main className="cm-app-content">
         {registrationMessage && (
           <div className="form-alert success registration-notice">

@@ -27,9 +27,11 @@ export const loanPhotoInput = z.object({
 const storedLoanPhotoInput = loanPhotoInput.extend({ paymentId: loanId.optional() });
 const photoList = z.array(storedLoanPhotoInput).max(maxLoanPhotos)
   .refine(photos => new Set(photos.map(photo => photo.id)).size === photos.length, 'Mã ảnh bị trùng.');
+const photoUploads = z.array(loanPhotoInput.extend({ jpeg: loanPhotoInput.shape.jpeg.max(262_144) })).max(maxLoanPhotos)
+  .refine(photos => new Set(photos.map(photo => photo.id)).size === photos.length, 'Mã ảnh bị trùng.').default([]);
+export const loanCreateInput = loanInput.extend({ id: loanId, photos: photoUploads });
 export const paymentEditInput = paymentInput.omit({ id: true }).extend({
-  addPhotos: z.array(loanPhotoInput.extend({ jpeg: loanPhotoInput.shape.jpeg.max(262_144) })).max(maxLoanPhotos)
-    .refine(photos => new Set(photos.map(photo => photo.id)).size === photos.length, 'Mã ảnh bị trùng.').default([]),
+  addPhotos: photoUploads,
   removePhotoIds: z.array(loanId).max(maxLoanPhotos).default([]),
 });
 export const loanSnapshot = loanInput.extend({

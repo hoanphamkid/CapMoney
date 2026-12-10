@@ -2,7 +2,7 @@ import { Router, json } from 'express';
 import { z } from 'zod';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError } from '../middleware/error.js';
-import { LoanModel, loanAmount, loanId, loanInput, loanKey, loanPhotoInput, loanWalletInput, maxLoanAmount, maxLoanPhotos, paymentEditInput, publicLoan } from '../models/Loan.js';
+import { LoanModel, loanAmount, loanCreateInput, loanId, loanInput, loanKey, loanPhotoInput, loanWalletInput, maxLoanAmount, maxLoanPhotos, paymentEditInput, publicLoan } from '../models/Loan.js';
 import { TransactionModel } from '../models/Transaction.js';
 import { removeLoanWalletEntries, removeLoanWalletEntry, saveLoanWalletEntry } from '../services/loanWallet.js';
 
@@ -25,7 +25,7 @@ loansRouter.get('/', async (request, response) => {
 });
 
 loansRouter.post('/', async (request, response) => {
-  const { id, ...input } = loanInput.extend({ id: loanId }).parse(request.body);
+  const { id, photos, ...input } = loanCreateInput.parse(request.body);
   validateDates(input);
   const key = loanKey(request.user!.id, id);
   let row;
@@ -33,7 +33,7 @@ loansRouter.post('/', async (request, response) => {
     row = await LoanModel.db.transaction(async session => {
       const current = await LoanModel.findOne(key).select(photoMetadataOnly).session(session).lean();
       if (current) return current;
-      const [created] = await LoanModel.create([{ ...key, ...input }], { session });
+      const [created] = await LoanModel.create([{ ...key, ...input, photos }], { session });
       if (input.walletId) await saveLoanWalletEntry({
         ...input, userId: key.userId, loanId: id, operation: 'principal', date: input.openedOn,
       }, session);

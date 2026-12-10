@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures';
-import type { Loan } from '../../frontend/src/services/loansApi';
+import type { Loan, LoanPhotoUpload } from '../../frontend/src/services/loansApi';
 
-test('shows days until repayment and days overdue on a recorded loan', async ({ page }) => {
+test('shows the lending date, days until repayment, and days overdue on a recorded loan', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   await page.clock.setFixedTime(new Date('2026-11-26T17:05:00Z'));
   const loans: Loan[] = [];
@@ -32,6 +32,7 @@ test('shows days until repayment and days overdue on a recorded loan', async ({ 
   const countdown = 'Còn 1 ngày đến hạn (28/11/2026)';
   await expect(details).toContainText(countdown);
   await details.getByRole('button', { name: 'Đóng' }).click();
+  await expect(row).toContainText('Cho mượn từ ngày 27/11/2026');
   await expect(row).toContainText(countdown);
 
   await page.clock.setFixedTime(new Date('2026-11-27T17:05:00Z'));
@@ -41,6 +42,7 @@ test('shows days until repayment and days overdue on a recorded loan', async ({ 
   await page.clock.setFixedTime(new Date('2026-11-30T17:05:00Z'));
   await page.reload();
   const overdue = 'Quá hạn 3 ngày (28/11/2026)';
+  await expect(row.locator('time')).toHaveAttribute('datetime', '2026-11-27');
   await expect(row).toContainText(overdue);
   await row.click();
   await expect(details).toContainText(overdue);
@@ -74,6 +76,7 @@ test('opens the loan journal from the dock and records partial and full payments
   await expect(page.getByRole('heading', { name: 'Vay & cho mượn' })).toBeVisible();
   await page.getByRole('button', { name: 'Ghi đi vay' }).click();
   const form = page.getByRole('dialog', { name: 'Đi vay' });
+  await expect(form.getByRole('button', { name: 'Thêm ảnh' })).toBeVisible();
   await form.getByLabel('Vay từ ai?').fill('Chị Mai');
   await form.getByLabel('Số tiền gốc').fill('300000');
   await form.getByLabel('Ngày phát sinh').fill('2020-11-15');
@@ -92,6 +95,7 @@ test('opens the loan journal from the dock and records partial and full payments
   await details.getByRole('button', { name: 'Đóng' }).click();
   await page.getByRole('button', { name: /1 khoản đến hạn/ }).click();
   const row = page.locator('.loans-row').filter({ hasText: 'Chị Mai' });
+  await expect(row).toContainText('Đi vay từ ngày 15/11/2020');
   await expect(row).toContainText('Quá hạn');
   await row.click();
   await details.getByRole('button', { name: 'Ghi trả tiền' }).click();
@@ -106,6 +110,71 @@ test('opens the loan journal from the dock and records partial and full payments
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('link', { name: 'Sổ ví' }).click();
   await expect(page.getByRole('heading', { name: 'Ví của tôi' })).toBeVisible();
+});
+
+test('previews loan attachments before saving and reopens them from the loan detail', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  const loans: Loan[] = [];
+  const images = new Map<string, Buffer>();
+  const attempts: { id: string; photos: LoanPhotoUpload[] }[] = [];
+  await page.route('**/api/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/auth/me') return route.fulfill({ json: { user: { id: 'owner', name: 'An', email: 'owner@example.test' }, profile: {} } });
+    if (path === '/api/loans' && request.method() === 'POST') {
+      const { photos, ...details } = request.postDataJSON() as Omit<Loan, 'payments' | 'photos'> & { photos: LoanPhotoUpload[] };
+      attempts.push({ id: details.id, photos });
+      if (attempts.length === 1) return route.fulfill({ status: 503, json: { error: { code: 'API_UNAVAILABLE', message: 'Hãy thử lưu lại.' } } });
+      const loan = { ...details, payments: [], photos: photos.map(({ id, jpeg }) => {
+        const url = `/api/loans/${details.id}/photos/${id}`;
+        images.set(url, Buffer.from(jpeg, 'base64'));
+        return { id, url };
+      }) };
+      loans.push(loan);
+      return route.fulfill({ status: 201, json: { loan } });
+    }
+    if (path === '/api/loans') return route.fulfill({ json: { loans } });
+    const image = images.get(path);
+    if (image) return route.fulfill({ contentType: 'image/jpeg', body: image });
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto('/app/loans');
+  await page.getByRole('button', { name: 'Ghi cho mượn' }).click();
+  const form = page.getByRole('dialog', { name: 'Cho mượn' });
+  const attachments = form.getByRole('region', { name: 'Ảnh đính kèm' });
+  const save = form.getByRole('button', { name: 'Lưu khoản mới' });
+  await expect(attachments.getByRole('button', { name: 'Thêm ảnh' })).toBeInViewport();
+  await form.getByLabel('Cho ai mượn?').fill('Bạn An');
+  await form.getByLabel('Số tiền gốc').fill('150000');
+  const png = await page.evaluate(() => document.createElement('canvas').toDataURL('image/png').split(',')[1]);
+  await attachments.getByLabel('Chọn ảnh đính kèm').setInputFiles(['bien-nhan.png', 'giay-vay.png'].map(name => ({
+    name, mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+  })));
+  await expect(attachments.getByRole('button', { name: /^Xem ảnh/ })).toHaveCount(2);
+  await attachments.getByRole('button', { name: 'Xem ảnh 2' }).click();
+  await expect(attachments.getByRole('img', { name: 'Ảnh đính kèm 2' })).toHaveAttribute('src', /^data:image\/jpeg;base64,/);
+  await attachments.getByRole('button', { name: 'Xóa ảnh', exact: true }).click();
+  await attachments.getByRole('button', { name: 'Xác nhận xóa ảnh' }).click();
+  await expect(attachments.getByRole('button', { name: /^Xem ảnh/ })).toHaveCount(1);
+  expect(attempts).toHaveLength(0);
+
+  await save.click();
+  await expect(form.getByRole('alert')).toHaveText('Hãy thử lưu lại.');
+  await expect(attachments.getByRole('button', { name: 'Xem ảnh 1' })).toBeVisible();
+  await save.click();
+  const details = page.getByRole('dialog', { name: 'Bạn An' });
+  const gallery = details.getByRole('region', { name: 'Ảnh đính kèm' });
+  await expect(gallery.getByRole('button', { name: 'Xem ảnh 1' })).toBeVisible();
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0].photos).toHaveLength(1);
+  expect(attempts[1]).toEqual(attempts[0]);
+
+  await page.reload();
+  await page.getByRole('button', { name: /Bạn An/ }).click();
+  await gallery.getByRole('button', { name: 'Xem ảnh 1' }).click();
+  const preview = gallery.getByRole('img', { name: 'Ảnh đính kèm 1' });
+  await expect.poll(() => preview.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
 });
 
 test('adds multiple loan photos at once and can reopen and remove them', async ({ page }) => {

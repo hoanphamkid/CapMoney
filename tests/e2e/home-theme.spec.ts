@@ -1,11 +1,11 @@
 import { expect, test, type Page } from './fixtures';
 
-async function mockAppearanceAccount(page: Page) {
+async function mockAppearanceAccount(page: Page, timezone?: string) {
   const transaction = { id: 'receipt', type: 'expense', note: 'Cà phê', amount: 50000, categoryId: 'food', walletId: 'wallet', dateKey: '2026-11-28', source: 'manual' };
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/auth/me') {
-      return route.fulfill({ json: { user: { id: 'owner', name: 'An', email: 'owner@example.test' }, profile: {} } });
+      return route.fulfill({ json: { user: { id: 'owner', name: 'An', email: 'owner@example.test' }, profile: { timezone } } });
     }
     if (path === '/api/transactions') return route.fulfill({ json: { transactions: [transaction] } });
     if (path === '/api/wallets') return route.fulfill({ json: { wallets: [{ id: 'wallet', name: 'Tiền mặt', balance: 100000, type: 'cash', color: '#30415a' }] } });
@@ -13,6 +13,39 @@ async function mockAppearanceAccount(page: Page) {
     return route.fulfill({ status: 404, json: {} });
   });
 }
+
+test('keeps the live clock in the screen corner when scrolling and changing pages', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 650 });
+  await page.clock.install({ time: new Date('2026-11-28T23:59:00Z') });
+  await page.clock.pauseAt(new Date('2026-11-28T23:59:59Z'));
+  await mockAppearanceAccount(page, 'UTC');
+  await page.goto('/app');
+
+  const clock = page.getByRole('timer', { name: 'Giờ hiện tại' });
+  await expect(clock).toHaveText('23:59:59');
+  const position = () => clock.evaluate(element => {
+    const { top, right } = element.getBoundingClientRect();
+    return { top, right };
+  });
+  const corner = await position();
+  expect(corner).toEqual({ top: 8, right: 308 });
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  await expect.poll(position).toEqual(corner);
+
+  await page.clock.runFor(1000);
+  await expect(clock).toHaveText('00:00:00');
+  await page.getByRole('button', { name: 'Ngày', exact: true }).click();
+  await page.getByRole('button', { name: 'Chế độ lưới' }).click();
+  await expect(clock).toBeInViewport({ ratio: 1 });
+  await page.locator('.cm-day-view-overlay').getByRole('button', { name: 'Đóng', exact: true }).click();
+
+  await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByRole('link', { name: 'Vay & cho mượn' }).click();
+  await expect(page.getByRole('heading', { name: 'Vay & cho mượn' })).toBeVisible();
+  await expect(clock).toHaveText('00:00:00');
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await expect.poll(position).toEqual({ top: 8, right: 1268 });
+});
 
 test('applies a home theme on mobile and remembers it after reload', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 650 });

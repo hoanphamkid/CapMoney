@@ -7,6 +7,32 @@ type CameraTestWindow = Window & {
   testCamera: { grant: () => void; requests: string[]; tracks: MediaStreamTrack[] };
 };
 
+type ReceiptTestWindow = Window & {
+  receiptScans: ((text: string) => void)[];
+};
+
+async function mockReceiptOcr(page: Page) {
+  await page.addInitScript(() => {
+    const scans: ReceiptTestWindow['receiptScans'] = [];
+    (window as ReceiptTestWindow).receiptScans = scans;
+    Object.defineProperty(window, 'TextDetector', { value: class {
+      detect() {
+        return new Promise(resolve => scans.push(rawValue => resolve([{ rawValue }])));
+      }
+    } });
+    Object.defineProperty(window, 'Tesseract', { value: {
+      createWorker: async () => ({ recognize: async () => ({ data: { text: '' } }) }),
+    } });
+  });
+  const scanCount = () => page.evaluate(() => (window as ReceiptTestWindow).receiptScans.length);
+  const finishScan = (index: number, text: string) => page.evaluate(async ({ index, text }) => {
+    (window as ReceiptTestWindow).receiptScans[index](text);
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  }, { index, text });
+  return { scanCount, finishScan };
+}
+
 async function fixture(page: Page, initiallyExpired = false) {
   let expired = initiallyExpired;
   let refreshes = 0;
@@ -156,6 +182,111 @@ test('starts the camera on first permission grant and restarts it after cancelli
 
   await page.getByRole('button', { name: 'Hủy', exact: true }).click();
   await expect.poll(cameraState).toEqual({ requests: ['environment', 'user', 'user'], tracks: ['ended', 'ended', 'ended'] });
+});
+
+test('starts each retaken bill with a fresh amount and ignores late results from the previous photo', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  const saved: string[] = [];
+  await page.route('**/api/transactions', async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    saved.push(route.request().postData() ?? '');
+    return route.fulfill({ status: 201, json: { transaction } });
+  });
+  const { scanCount, finishScan } = await mockReceiptOcr(page);
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 64;
+      const context = canvas.getContext('2d')!;
+      const stream = canvas.captureStream(12);
+      const [track] = stream.getVideoTracks();
+      function drawFrame() {
+        if (track.readyState === 'ended') return;
+        context.fillStyle = '#409a76';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        requestAnimationFrame(drawFrame);
+      }
+      drawFrame();
+      return stream;
+    };
+  });
+  await page.goto('/app/transactions');
+  await page.getByRole('button', { name: 'Ghi chi', exact: true }).click();
+  const form = page.locator('.cm-capture-modal');
+  const amount = form.locator('.cm-amount-display');
+  const note = form.getByPlaceholder('Thêm chi tiết');
+  const shutter = page.getByRole('button', { name: 'Chụp ảnh', exact: true });
+  const retake = form.getByRole('button', { name: 'Hủy', exact: true });
+  async function shoot(expectedScans: number) {
+    await expect(page.locator('.cm-camera-fallback')).toHaveCount(0);
+    await shutter.click();
+    await expect.poll(scanCount).toBe(expectedScans);
+  }
+
+  await shoot(1);
+  await finishScan(0, 'CAFE\nTOTAL 45,000 VND');
+  await expect(amount).toHaveText('45,000');
+  await expect(note).toHaveValue('Ăn uống / Cafe');
+  await retake.click();
+
+  await shoot(2);
+  await expect(amount).toHaveText('0');
+  await expect(note).toHaveValue('');
+  await retake.click();
+
+  await shoot(3);
+  await finishScan(1, 'NHAN TIEN\nTOTAL 92,000 VND');
+  await expect(form.getByRole('button', { name: 'Đang nhận diện số...' })).toBeVisible();
+  await expect(amount).toHaveText('0');
+  await expect(form.getByRole('button', { name: 'Khoản chi' })).toHaveAttribute('aria-pressed', 'true');
+  await finishScan(2, 'WINMART\nTOTAL 118,000 VND');
+  await expect(amount).toHaveText('118,000');
+  await expect(form.getByLabel('Danh mục giao dịch')).toHaveValue('shopping');
+
+  await note.click();
+  await form.getByRole('button', { name: 'Lưu và chụp thêm' }).click();
+  await shoot(4);
+  await expect(amount).toHaveText('0');
+  await finishScan(3, 'TOTAL 31000 VND');
+  await expect(amount).toHaveText('31,000');
+  expect(saved).toHaveLength(1);
+  expect(saved[0]).toContain('name="amount"\r\n\r\n118000\r\n');
+  expect(saved[0]).toContain('name="image"; filename="capmoney-');
+});
+
+test('clears the old OCR amount when replacing a bill and preserves a manually entered amount', async ({ page }) => {
+  await fixture(page);
+  const { scanCount, finishScan } = await mockReceiptOcr(page);
+  await page.goto('/app/transactions');
+  await page.getByRole('button', { name: 'Ghi chi', exact: true }).click();
+  await page.locator('.cm-skip-camera').click();
+  const form = page.locator('.cm-capture-modal');
+  const amount = form.locator('.cm-amount-display');
+  const png = await page.evaluate(() => document.createElement('canvas').toDataURL('image/png').split(',')[1]);
+  async function selectPhoto(name: string, expectedScans: number) {
+    await form.locator('input[type="file"]').setInputFiles({ name, mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+    await page.getByRole('button', { name: 'Dùng ảnh này' }).click();
+    await expect.poll(scanCount).toBe(expectedScans);
+  }
+
+  await selectPhoto('first.png', 1);
+  await finishScan(0, 'SUBTOTAL 64000 VND\nTOTAL 83000 VND');
+  await expect(amount).toHaveText('83,000');
+  await form.getByRole('button', { name: 'Tự động nhận diện (2 số)' }).click();
+  await form.getByRole('button', { name: '64,000đ' }).click();
+  await expect(amount).toHaveText('64,000');
+  await selectPhoto('unreadable.png', 2);
+  await finishScan(1, '');
+  await expect(amount).toHaveText('0');
+  await expect(form.getByRole('button', { name: 'Chưa nhận diện được số tiền' })).toBeVisible();
+
+  await form.getByRole('button', { name: '6', exact: true }).click();
+  await form.getByRole('button', { name: '1', exact: true }).click();
+  await form.getByRole('button', { name: '000', exact: true }).click();
+  await selectPhoto('with-manual-amount.png', 3);
+  await finishScan(2, 'TOTAL 75000 VND');
+  await expect(amount).toHaveText('61,000');
 });
 
 test('chooses an album photo, changes the wallet, and saves after session expiry on mobile', async ({ page }) => {

@@ -1,6 +1,6 @@
 import { ImagePlus, Trash2, X } from 'lucide-react';
 import { useRef, useState, type ChangeEvent } from 'react';
-import { countLoanPhotos, encodeLoanPhoto, loansApi, MAX_LOAN_PHOTOS, MAX_PAYMENT_JPEG_LENGTH, type Loan, type LoanPhoto } from '../services/loansApi';
+import { countLoanPhotos, encodeLoanPhoto, loansApi, MAX_BATCH_JPEG_LENGTH, MAX_LOAN_PHOTOS, type Loan, type LoanPhoto } from '../services/loansApi';
 
 export function LoanPhotos({ loan, onChange, onBusy }: {
   loan: Loan;
@@ -82,12 +82,13 @@ export function LoanPhotos({ loan, onChange, onBusy }: {
   );
 }
 
-export type DraftPaymentPhoto = LoanPhoto & { jpeg?: string };
+export type DraftLoanPhoto = LoanPhoto & { jpeg?: string };
 
-export function PaymentPhotos({ photos, otherPhotoCount, onChange, onBusy }: {
-  photos: DraftPaymentPhoto[];
-  otherPhotoCount: number;
-  onChange: (photos: DraftPaymentPhoto[]) => void;
+export function DraftLoanPhotos({ label, photos, otherPhotoCount = 0, onChange, onBusy }: {
+  label: string;
+  photos: DraftLoanPhoto[];
+  otherPhotoCount?: number;
+  onChange: (photos: DraftLoanPhoto[]) => void;
   onBusy: (busy: boolean) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -109,9 +110,9 @@ export function PaymentPhotos({ photos, otherPhotoCount, onChange, onBusy }: {
     setError('');
     setProgress('Đang xử lý ảnh…');
     try {
-      const added: DraftPaymentPhoto[] = [];
+      const added: DraftLoanPhoto[] = [];
       for (const file of files) {
-        const jpeg = await encodeLoanPhoto(file, MAX_PAYMENT_JPEG_LENGTH);
+        const jpeg = await encodeLoanPhoto(file, MAX_BATCH_JPEG_LENGTH);
         added.push({ id: crypto.randomUUID(), jpeg, url: `data:image/jpeg;base64,${jpeg}` });
       }
       onChange([...photos, ...added]);
@@ -125,10 +126,10 @@ export function PaymentPhotos({ photos, otherPhotoCount, onChange, onBusy }: {
   }
 
   return (
-    <section className="loans-photos" aria-label="Ảnh thanh toán">
+    <section className="loans-photos" aria-label={label}>
       <div className="loans-photos-head">
-        <h3>Ảnh thanh toán <small>{otherPhotoCount + photos.length}/{MAX_LOAN_PHOTOS}</small></h3>
-        <input ref={input} type="file" accept="image/*" multiple hidden aria-label="Chọn ảnh thanh toán" onChange={event => void choose(event)} />
+        <h3>{label} <small>{otherPhotoCount + photos.length}/{MAX_LOAN_PHOTOS}</small></h3>
+        <input ref={input} type="file" accept="image/*" multiple hidden aria-label={`Chọn ${label.toLowerCase()}`} onChange={event => void choose(event)} />
         <button className="loans-secondary" type="button" disabled={available <= 0}
           onClick={() => input.current?.click()}><ImagePlus size={16} /> Thêm ảnh</button>
       </div>

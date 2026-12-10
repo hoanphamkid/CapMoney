@@ -21,7 +21,7 @@ export type Loan = LoanDetails & { id: string; payments: LoanPayment[]; photos?:
 export const MAX_LOAN_AMOUNT = 1_000_000_000_000;
 export const MAX_LOAN_PHOTOS = 10;
 const MAX_JPEG_LENGTH = 524_288;
-export const MAX_PAYMENT_JPEG_LENGTH = 262_144;
+export const MAX_BATCH_JPEG_LENGTH = 262_144;
 
 export function countLoanPhotos(loan: Loan) {
   return (loan.photos?.length ?? 0) + loan.payments.reduce((sum, payment) => sum + (payment.photos?.length ?? 0), 0);
@@ -29,8 +29,8 @@ export function countLoanPhotos(loan: Loan) {
 
 export const loansApi = {
   list: () => authenticatedRequest<{ loans: Loan[] }>('/loans'),
-  create: (id: string, details: LoanDetails) => authenticatedRequest<{ loan: Loan }>('/loans', {
-    method: 'POST', body: JSON.stringify({ id, ...details }),
+  create: (id: string, details: LoanDetails, photos: LoanPhotoUpload[]) => authenticatedRequest<{ loan: Loan }>('/loans', {
+    method: 'POST', body: JSON.stringify({ id, ...details, photos }),
   }),
   update: (id: string, details: LoanDetails, expectedAmount?: number) => authenticatedRequest<{ loan: Loan }>(`/loans/${id}`, {
     method: 'PATCH', body: JSON.stringify({ ...details, expectedAmount }),

@@ -1,9 +1,9 @@
 import { ArrowDownLeft, ArrowUpRight, CalendarDays, ChevronRight, CircleCheck, Clock3, HandCoins, Pencil, Plus, Search, Trash2, WalletCards, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { LoanPhotoGallery, LoanPhotos, PaymentPhotos, type DraftPaymentPhoto } from '../components/LoanPhotos';
+import { DraftLoanPhotos, LoanPhotoGallery, LoanPhotos, type DraftLoanPhoto } from '../components/LoanPhotos';
 import { ApiError, api, type Wallet } from '../services/api';
-import { countLoanPhotos, loansApi, MAX_LOAN_AMOUNT, type Loan, type LoanDetails, type LoanKind, type LoanPayment, type LoanPaymentInput } from '../services/loansApi';
+import { countLoanPhotos, loansApi, MAX_LOAN_AMOUNT, type Loan, type LoanDetails, type LoanKind, type LoanPayment, type LoanPaymentInput, type LoanPhotoUpload } from '../services/loansApi';
 import './loans.css';
 
 const moneyFormat = new Intl.NumberFormat('vi-VN');
@@ -162,7 +162,8 @@ export function LoansPage() {
                 </span>
                 <span className="loans-row-content">
                   <strong>{loan.person}</strong>
-                  <small>{kindLabels[loan.kind]} · {loanStatus(loan, remaining, today)}</small>
+                  <small>{kindLabels[loan.kind]} từ ngày <time dateTime={loan.openedOn}>{prettyDate(loan.openedOn)}</time></small>
+                  <small>{loanStatus(loan, remaining, today)}</small>
                 </span>
                 <span className="loans-row-balance"><strong>{money(remaining || loan.amount)}</strong><small>{remaining ? 'Còn lại' : 'Đã tất toán'}</small></span>
                 <ChevronRight className="loans-row-chevron" size={15} />
@@ -174,7 +175,7 @@ export function LoansPage() {
 
       {panel?.view === 'create' && (
         <LoanForm key="create" today={today} initialKind={panel.kind} wallets={wallets} onClose={() => setPanel(null)}
-          onSave={async (id, details) => saved((await loansApi.create(id, details)).loan, 'Đã thêm khoản mới.')} />
+          onSave={async (id, details, { photos }) => saved((await loansApi.create(id, details, photos)).loan, 'Đã thêm khoản mới.')} />
       )}
       {selected && panel?.view === 'detail' && (
         <LoanDetail loan={selected} today={today} wallets={wallets} onClose={() => setPanel(null)}
@@ -186,7 +187,7 @@ export function LoansPage() {
         <LoanForm key={'edit-' + selected.id} today={today} initialKind={selected.kind} loan={selected} wallets={wallets}
           onPhotosChanged={updateLoan}
           onClose={() => setPanel({ view: 'detail', id: selected.id })}
-          onSave={async (_id, details, expectedAmount) => saved((await loansApi.update(selected.id, details, expectedAmount)).loan, 'Đã cập nhật thông tin.')} />
+          onSave={async (id, details, { expectedAmount }) => saved((await loansApi.update(id, details, expectedAmount)).loan, 'Đã cập nhật thông tin.')} />
       )}
       {selected && panel?.view === 'increase' && (
         <IncreaseForm loan={selected} today={today} wallets={wallets} onClose={() => setPanel({ view: 'detail', id: selected.id })}
@@ -268,6 +269,12 @@ function LoanDetail({ loan, today, wallets, onClose, onAction, onEditPayment, on
         <button className="loans-secondary" type="button" onClick={() => onAction('edit')}>Sửa thông tin</button>
         {paid === 0 && <button className="loans-danger" type="button" onClick={() => onAction('remove')}>Xóa khoản</button>}
       </div>
+      {loan.photos?.length ? (
+        <section className="loans-photos" aria-label="Ảnh đính kèm">
+          <h3>Ảnh đính kèm</h3>
+          <LoanPhotoGallery photos={loan.photos} />
+        </section>
+      ) : null}
       <section className="loans-payments" aria-label="Lịch sử thanh toán">
         <h3>Lịch sử thanh toán</h3>
         {loan.payments.length ? <ul>
@@ -302,7 +309,7 @@ function LoanDetail({ loan, today, wallets, onClose, onAction, onEditPayment, on
 function LoanForm({ today, initialKind, loan, wallets, onClose, onSave, onPhotosChanged }: {
   today: string; initialKind: LoanKind; loan?: Loan; onClose: () => void;
   wallets: Wallet[];
-  onSave: (id: string, details: LoanDetails, expectedAmount?: number) => Promise<void>;
+  onSave: (id: string, details: LoanDetails, options: { expectedAmount?: number; photos: LoanPhotoUpload[] }) => Promise<void>;
   onPhotosChanged?: (loan: Loan) => void;
 }) {
   const [kind, setKind] = useState(initialKind);
@@ -314,6 +321,7 @@ function LoanForm({ today, initialKind, loan, wallets, onClose, onSave, onPhotos
   const [walletId, setWalletId] = useState(loan?.walletId ?? '');
   const [id] = useState(() => loan?.id ?? crypto.randomUUID());
   const [originalAmount] = useState(loan?.amount);
+  const [photos, setPhotos] = useState<DraftLoanPhoto[]>([]);
   const [photosBusy, setPhotosBusy] = useState(false);
 
   return (
@@ -324,7 +332,10 @@ function LoanForm({ today, initialKind, loan, wallets, onClose, onSave, onPhotos
         if (!value || value > MAX_LOAN_AMOUNT) throw new Error('Số tiền phải từ 1 đến 1.000.000.000.000 ₫.');
         if (dueOn && dueOn < openedOn) throw new Error('Hạn trả phải từ ngày phát sinh trở đi.');
         if (loan && value < loan.amount - outstanding(loan)) throw new Error('Số tiền gốc phải bằng hoặc lớn hơn số đã thanh toán.');
-        await onSave(id, { kind, person: person.trim(), amount: value, openedOn, dueOn: dueOn || null, note: note.trim(), walletId: walletId || null }, originalAmount);
+        await onSave(id, { kind, person: person.trim(), amount: value, openedOn, dueOn: dueOn || null, note: note.trim(), walletId: walletId || null }, {
+          expectedAmount: originalAmount,
+          photos: photos.flatMap(photo => photo.jpeg ? [{ id: photo.id, jpeg: photo.jpeg }] : []),
+        });
       }}>
       <label>Loại khoản<select value={kind} disabled={Boolean(loan?.payments.length)} onChange={event => setKind(event.target.value as LoanKind)}>
         <option value="borrow">Đi vay</option><option value="lend">Cho mượn</option>
@@ -337,6 +348,7 @@ function LoanForm({ today, initialKind, loan, wallets, onClose, onSave, onPhotos
         <label>Ngày phát sinh<input type="date" required value={openedOn} onChange={event => setOpenedOn(event.target.value)} /></label>
         <label>Hạn trả (tùy chọn)<input type="date" min={openedOn || undefined} value={dueOn} onChange={event => setDueOn(event.target.value)} /></label>
       </div>
+      {!loan && <DraftLoanPhotos label="Ảnh đính kèm" photos={photos} onChange={setPhotos} onBusy={setPhotosBusy} />}
       <label>Ghi chú<textarea maxLength={500} rows={2} value={note} onChange={event => setNote(event.target.value)} /></label>
       {loan && onPhotosChanged && <LoanPhotos loan={loan} onChange={onPhotosChanged} onBusy={setPhotosBusy} />}
     </LoanDialog>
@@ -384,7 +396,7 @@ function PaymentForm({ loan, payment, today, wallets, onClose, onSave }: {
   const [date, setDate] = useState(payment?.date ?? today);
   const [note, setNote] = useState(payment?.note ?? '');
   const [walletId, setWalletId] = useState(payment?.walletId ?? '');
-  const [photos, setPhotos] = useState<DraftPaymentPhoto[]>(payment?.photos ?? []);
+  const [photos, setPhotos] = useState<DraftLoanPhoto[]>(payment?.photos ?? []);
   const [photosBusy, setPhotosBusy] = useState(false);
   const maximum = outstanding(loan) + (payment?.amount ?? 0);
   const otherPhotoCount = countLoanPhotos(loan) - (payment?.photos?.length ?? 0);
@@ -406,7 +418,7 @@ function PaymentForm({ loan, payment, today, wallets, onClose, onSave }: {
       <label>Ngày thanh toán<input required type="date" min={loan.openedOn} max={today} value={date} onChange={event => setDate(event.target.value)} /></label>
       <LoanWalletField label={loan.kind === 'borrow' ? 'Ví trả nợ' : 'Ví nhận tiền trả nợ'} wallets={wallets} value={walletId} onChange={setWalletId} />
       <label>Ghi chú<textarea maxLength={500} rows={2} value={note} onChange={event => setNote(event.target.value)} /></label>
-      <PaymentPhotos photos={photos} otherPhotoCount={otherPhotoCount} onChange={setPhotos} onBusy={setPhotosBusy} />
+      <DraftLoanPhotos label="Ảnh thanh toán" photos={photos} otherPhotoCount={otherPhotoCount} onChange={setPhotos} onBusy={setPhotosBusy} />
     </LoanDialog>
   );
 }

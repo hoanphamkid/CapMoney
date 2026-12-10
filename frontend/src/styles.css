@@ -191,14 +191,41 @@ html.dark-theme .toggle.on {
    CAPMONEY MOBILE-FIRST DARK FLOW (SCREENSHOTS 1, 2, 3)
    ========================================================= */
 .cm-app-shell {
+  --cm-clock-top: calc(env(safe-area-inset-top, 0px) + 8px);
+  --cm-clock-height: 30px;
+  --cm-clock-space: calc(var(--cm-clock-top) + var(--cm-clock-height));
   min-height: 100vh;
   background: #0d0e12;
   color: #f4f5f8;
   display: flex;
   flex-direction: column;
   align-items: center;
+  padding-top: var(--cm-clock-space);
   padding-bottom: 104px;
 }
+
+.cm-live-clock {
+  position: fixed;
+  z-index: 48;
+  top: var(--cm-clock-top);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--cm-clock-height);
+  padding: 0 10px;
+  border: 1px solid var(--home-line);
+  border-radius: 999px;
+  background: var(--home-panel);
+  color: var(--home-ink);
+  font-size: .875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  pointer-events: none;
+}
+
+.cm-live-clock svg { color: var(--home-accent); }
 
 .cm-app-content {
   width: min(100%, 480px);
@@ -785,7 +812,7 @@ html.dark-theme .toggle.on {
   color: #f5f6f8;
   display: flex;
   flex-direction: column;
-  padding: 18px 16px 100px;
+  padding: calc(var(--cm-clock-space) + 18px) 16px 100px;
   overflow-y: auto;
 }
 
