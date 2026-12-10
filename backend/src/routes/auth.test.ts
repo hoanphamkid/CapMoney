@@ -267,3 +267,60 @@ describe('account avatar and Pro', () => {
     }
   });
 });
+
+describe('administrator password reset', () => {
+  it('issues a temporary password only for active user accounts and requires a private password before login', async () => {
+    const previousPassword = 'previous-test-password';
+    const passwordHash = await hashPassword(previousPassword);
+    const [admin, target, locked] = await UserModel.create([
+      { email: 'reset-admin@example.test', name: 'Admin', role: 'admin', passwordHash },
+      { email: 'reset-target@example.test', name: 'Target', passwordHash },
+      { email: 'reset-locked@example.test', name: 'Locked', passwordHash, status: 'locked' },
+    ]);
+    const adminCookie = `capmoney_access=${signAccessToken({ sub: String(admin._id), role: 'admin' })}`;
+    const path = (id: unknown) => `/api/admin/users/${id}/password-reset`;
+    const client = request.agent(app);
+    const login = (password: string) => client.post('/api/auth/login').send({ email: target.email, password });
+    const reset = (payload: object = { confirm: true }) => request(app).post(path(target._id)).set('Cookie', adminCookie).send(payload);
+    expect((await login(previousPassword)).status).toBe(200);
+    expect((await request(app).post(path(target._id)).send({ confirm: true })).status).toBe(401);
+    expect((await request(app).post(path(target._id)).set('Cookie', ownerCookie).send({ confirm: true })).status).toBe(403);
+    expect((await request(app).post(path(admin._id)).set('Cookie', adminCookie).send({ confirm: true })).status).toBe(403);
+    expect((await request(app).post(path(locked._id)).set('Cookie', adminCookie).send({ confirm: true })).status).toBe(409);
+    expect((await reset({})).status).toBe(400);
+
+    const result = await reset();
+    expect(result.status).toBe(200);
+    expect(result.headers['cache-control']).toBe('no-store');
+    const { temporaryPassword, expiresAt } = result.body;
+    expect(temporaryPassword).toMatch(/^[a-f0-9]{32}$/);
+    expect(Date.parse(expiresAt)).toBeGreaterThan(Date.now());
+    const account = await UserModel.findById(target._id).select('+passwordHash').lean();
+    expect(account?.passwordHash).toMatch(/^scrypt\$/);
+    expect(account?.passwordHash).not.toContain(temporaryPassword);
+    expect((await client.get('/api/auth/me')).status).toBe(401);
+    expect((await client.post('/api/auth/refresh')).status).toBe(401);
+    expect((await login(previousPassword)).status).toBe(401);
+    const temporaryLogin = await login(temporaryPassword);
+    expect(temporaryLogin.body.error.code).toBe('PASSWORD_CHANGE_REQUIRED');
+    expect(temporaryLogin.headers['set-cookie']).toBeUndefined();
+
+    const setPassword = (newPassword: string) => request(app).post('/api/auth/password/temporary')
+      .send({ email: target.email, temporaryPassword, newPassword });
+    expect((await setPassword(temporaryPassword)).body.error.code).toBe('PASSWORD_UNCHANGED');
+    const newPassword = 'private-test-password';
+    const changes = await Promise.all([setPassword(newPassword), setPassword(newPassword)]);
+    expect(changes.map(response => response.status).sort()).toEqual([204, 400]);
+    expect((await login(temporaryPassword)).status).toBe(401);
+    expect((await login(newPassword)).status).toBe(200);
+    expect((await client.get('/api/auth/me')).status).toBe(200);
+
+    const renewed = await reset();
+    expect(renewed.body.temporaryPassword).not.toBe(temporaryPassword);
+    await UserModel.updateOne({ _id: target._id }, { $set: { temporaryPasswordExpiresAt: new Date(0) } });
+    expect((await login(renewed.body.temporaryPassword)).body.error.code).toBe('TEMPORARY_PASSWORD_EXPIRED');
+    expect((await request(app).post('/api/auth/password/temporary').send({
+      email: target.email, temporaryPassword: renewed.body.temporaryPassword, newPassword,
+    })).body.error.code).toBe('TEMPORARY_PASSWORD_INVALID');
+  });
+});

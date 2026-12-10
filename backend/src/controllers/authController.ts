@@ -24,6 +24,11 @@ const profileSchema = z.object({
   ).nullable().optional(),
 });
 const passwordSchema = z.object({ currentPassword: z.string().min(1), newPassword: z.string().min(8).max(128) });
+const temporaryPasswordSchema = passwordSchema.pick({ newPassword: true }).extend({
+  email: loginSchema.shape.email,
+  temporaryPassword: z.string().regex(/^[a-f0-9]{32}$/),
+});
+const consumedReset = { temporaryPasswordExpiresAt: 1 };
 
 const ACCESS_COOKIE = 'capmoney_access';
 const REFRESH_COOKIE = 'capmoney_refresh';
@@ -33,19 +38,20 @@ function publicUser(user: { _id: unknown; email: string; name: string; phone?: s
   return { id: String(user._id), email: user.email, name: user.name, phone: user.phone ?? '', role: user.role ?? 'user', emailVerified: Boolean(user.emailVerifiedAt), proEnabled: Boolean(user.proPayment?.paidAt) };
 }
 
-async function createSession(request: Parameters<RequestHandler>[0], user: { _id: unknown; role?: string }, remember = true) {
+async function createSession(request: Parameters<RequestHandler>[0], user: { _id: unknown; role?: string; sessionVersion?: number }, remember = true) {
   const refreshToken = randomToken();
   const maxAge = remember ? 1000 * 60 * 60 * 24 * 30 : 1000 * 60 * 60 * 24;
   await SessionModel.create({
     userId: user._id,
     tokenHash: hashToken(refreshToken),
+    sessionVersion: user.sessionVersion ?? 0,
     deviceName: request.get('sec-ch-ua-platform')?.slice(0, 120) ?? 'Trình duyệt',
     userAgent: request.get('user-agent')?.slice(0, 500),
     ipAddress: request.ip,
     expiresAt: new Date(Date.now() + maxAge),
   });
   request.res?.cookie(REFRESH_COOKIE, refreshToken, { ...cookieOptions, maxAge });
-  request.res?.cookie(ACCESS_COOKIE, signAccessToken({ sub: String(user._id), role: (user.role ?? 'user') as 'user' | 'admin' }), { ...cookieOptions, maxAge: 1000 * 60 * 15 });
+  request.res?.cookie(ACCESS_COOKIE, signAccessToken({ sub: String(user._id), role: (user.role ?? 'user') as 'user' | 'admin', sessionVersion: user.sessionVersion ?? 0 }), { ...cookieOptions, maxAge: 1000 * 60 * 15 });
 }
 
 export const register: RequestHandler = async (request, response) => {
@@ -71,10 +77,16 @@ export const register: RequestHandler = async (request, response) => {
 
 export const login: RequestHandler = async (request, response) => {
   const input = loginSchema.parse(request.body);
-  const user = await UserModel.findOne({ email: input.email.toLowerCase() }).select('+passwordHash +proPayment');
+  const user = await UserModel.findOne({ email: input.email.toLowerCase() }).select('+passwordHash +proPayment +temporaryPasswordExpiresAt');
   if (!user || !(await verifyPassword(input.password, user.passwordHash))) throw new AppError(401, 'Email hoặc mật khẩu không đúng', 'INVALID_CREDENTIALS');
   if (user.status === 'deleted') throw new AppError(403, 'Tài khoản đã bị xóa.', 'ACCOUNT_DELETED');
   if (user.status !== 'active') throw new AppError(423, 'Tài khoản đang bị khóa. Vui lòng liên hệ hỗ trợ.', 'ACCOUNT_LOCKED');
+  if (user.temporaryPasswordExpiresAt) {
+    if (user.temporaryPasswordExpiresAt <= new Date()) {
+      throw new AppError(403, 'Mật khẩu tạm đã hết hạn. Hãy liên hệ quản trị viên để lấy mật khẩu tạm mới.', 'TEMPORARY_PASSWORD_EXPIRED');
+    }
+    throw new AppError(403, 'Hãy đặt mật khẩu riêng để tiếp tục đăng nhập.', 'PASSWORD_CHANGE_REQUIRED');
+  }
   user.lastLoginAt = new Date();
   await user.save();
   await createSession(request, user, input.remember);
@@ -88,9 +100,11 @@ export const refresh: RequestHandler = async (request, response) => {
   const session = await SessionModel.findOne({ tokenHash: hashToken(token), expiresAt: { $gt: new Date() } });
   if (!session) throw new AppError(401, 'Phiên đăng nhập đã hết hạn', 'REFRESH_REQUIRED');
   const user = await UserModel.findById(session.userId).select('+proPayment');
-  if (!user || user.status !== 'active') throw new AppError(401, 'Phiên đăng nhập không còn hợp lệ', 'SESSION_INVALID');
+  if (!user || user.status !== 'active' || (session.sessionVersion ?? 0) !== (user.sessionVersion ?? 0)) {
+    throw new AppError(401, 'Phiên đăng nhập không còn hợp lệ', 'SESSION_INVALID');
+  }
   session.lastActiveAt = new Date(); await session.save();
-  response.cookie(ACCESS_COOKIE, signAccessToken({ sub: String(user._id), role: user.role as 'user' | 'admin' }), { ...cookieOptions, maxAge: 1000 * 60 * 15 });
+  response.cookie(ACCESS_COOKIE, signAccessToken({ sub: String(user._id), role: user.role as 'user' | 'admin', sessionVersion: user.sessionVersion ?? 0 }), { ...cookieOptions, maxAge: 1000 * 60 * 15 });
   response.json({ user: publicUser(user) });
 };
 
@@ -124,7 +138,37 @@ export const updateMe: RequestHandler = async (request, response) => {
   response.json({ user: publicUser(user), profile });
 };
 
-export const changePassword: RequestHandler = async (request, response) => { const input = passwordSchema.parse(request.body); const user = await UserModel.findById(request.user!.id).select('+passwordHash'); if (!user || !(await verifyPassword(input.currentPassword, user.passwordHash))) throw new AppError(400, 'Mật khẩu hiện tại không đúng', 'PASSWORD_INVALID'); user.passwordHash = await hashPassword(input.newPassword); await user.save(); response.status(204).send(); };
+export const changePassword: RequestHandler = async (request, response) => {
+  const input = passwordSchema.parse(request.body);
+  const user = await UserModel.findById(request.user!.id).select('+passwordHash').lean();
+  const invalidPassword = () => new AppError(400, 'Mật khẩu hiện tại không đúng', 'PASSWORD_INVALID');
+  if (!user || !(await verifyPassword(input.currentPassword, user.passwordHash))) throw invalidPassword();
+  const result = await UserModel.updateOne({ _id: user._id, passwordHash: user.passwordHash }, {
+    $set: { passwordHash: await hashPassword(input.newPassword) },
+    $unset: consumedReset,
+  });
+  if (!result.matchedCount) throw invalidPassword();
+  response.status(204).send();
+};
+
+export const changeTemporaryPassword: RequestHandler = async (request, response) => {
+  const { email, temporaryPassword, newPassword } = temporaryPasswordSchema.parse(request.body);
+  response.set('Cache-Control', 'no-store');
+  if (temporaryPassword === newPassword) throw new AppError(400, 'Hãy chọn mật khẩu khác với mật khẩu tạm.', 'PASSWORD_UNCHANGED');
+
+  const activeCredential = () => ({ status: 'active', temporaryPasswordExpiresAt: { $gt: new Date() } });
+  const invalidTemporaryPassword = () => new AppError(400, 'Mật khẩu tạm không hợp lệ hoặc đã hết hạn.', 'TEMPORARY_PASSWORD_INVALID');
+  const user = await UserModel.findOne({ email: email.toLowerCase(), ...activeCredential() }).select('+passwordHash').lean();
+  if (!user || !(await verifyPassword(temporaryPassword, user.passwordHash))) throw invalidTemporaryPassword();
+
+  const passwordHash = await hashPassword(newPassword);
+  const result = await UserModel.updateOne({ _id: user._id, passwordHash: user.passwordHash, ...activeCredential() }, {
+    $set: { passwordHash },
+    $unset: consumedReset,
+  });
+  if (!result.matchedCount) throw invalidTemporaryPassword();
+  response.status(204).send();
+};
 
 export const sessions: RequestHandler = async (request, response) => {
   const rows = await SessionModel.find({ userId: request.user!.id }).sort({ lastActiveAt: -1 }).select('-tokenHash').lean();

@@ -1,4 +1,4 @@
-import { ArrowUpRight, BusFront, CalendarDays, Camera, ChevronLeft, ChevronRight, Clock, HeartPulse, House, Image, LogOut, Pencil, ReceiptText, Search, ShieldCheck, ShoppingBag, Sparkles, Tag, Trash2, UsersRound, Utensils, WalletCards, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowUpRight, BusFront, CalendarDays, Camera, ChevronLeft, ChevronRight, Clock, Copy, HeartPulse, House, Image, KeyRound, LogOut, Pencil, ReceiptText, Search, ShieldCheck, ShoppingBag, Sparkles, Tag, Trash2, UsersRound, Utensils, WalletCards, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AccountAvatar } from '../components/AccountAvatar';
 import { CATEGORY_LABELS, normalizeCategoryId } from '../constants/categories';
@@ -20,6 +20,7 @@ type UsersPage = PageInfo & { users: AdminUser[] };
 type ExpensesPage = PageInfo & {
   user: AdminUser;
   canDelete: boolean;
+  canResetPassword: boolean;
   expenses: Expense[];
   summary: { currency: string; spentMinor: number }[];
 };
@@ -29,6 +30,7 @@ type RequestState<T> = { url: string; attempt: number } & ({ data: T; error?: ne
 const emptyRange: DateRange = { from: '', to: '' };
 const number = new Intl.NumberFormat('vi-VN');
 const receiptDate = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'long', timeZone: 'UTC' });
+const passwordExpiry = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' });
 const expenseStatuses = { posted: null, planned: 'Dự kiến', cancelled: 'Đã hủy' };
 const expenseSources = {
   manual: { label: 'Ghi chép', icon: Pencil },
@@ -189,6 +191,7 @@ function UserExpenses({ user, onChooseUser, onDeleted }: { user: AdminUser; onCh
   const [filter, setFilter] = useState({ ...emptyRange, page: 1 });
   const [dateError, setDateError] = useState('');
   const [userToDelete, setUserToDelete] = useState<AdminUser | null>(null);
+  const [userToReset, setUserToReset] = useState<AdminUser | null>(null);
   const params = new URLSearchParams({ page: String(filter.page) });
   if (filter.from) params.set('from', filter.from);
   if (filter.to) params.set('to', filter.to);
@@ -221,12 +224,16 @@ function UserExpenses({ user, onChooseUser, onDeleted }: { user: AdminUser; onCh
           <UsersRound size={15} aria-hidden="true" /> Đổi người dùng
         </button>
       </header>
-      {data?.canDelete && (
+      {data && (data.canResetPassword || data.canDelete) && (
         <div className="cm-admin-account-actions">
-          <button type="button" className="cm-admin-button cm-admin-delete-button" aria-haspopup="dialog" onClick={event => {
+          {data.canResetPassword && <button type="button" className="cm-admin-button" aria-haspopup="dialog" onClick={event => {
+            event.currentTarget.focus({ preventScroll: true });
+            setUserToReset(data.user);
+          }}><KeyRound size={16} aria-hidden="true" /> Đặt lại mật khẩu</button>}
+          {data.canDelete && <button type="button" className="cm-admin-button cm-admin-delete-button" aria-haspopup="dialog" onClick={event => {
             event.currentTarget.focus({ preventScroll: true });
             setUserToDelete(data.user);
-          }}><Trash2 size={16} aria-hidden="true" /> Xóa tài khoản</button>
+          }}><Trash2 size={16} aria-hidden="true" /> Xóa tài khoản</button>}
         </div>
       )}
       {data && (
@@ -270,7 +277,86 @@ function UserExpenses({ user, onChooseUser, onDeleted }: { user: AdminUser; onCh
         setUserToDelete(null);
         if (refresh) retry();
       }} onDeleted={onDeleted} />}
+      {userToReset && <ResetPasswordDialog user={userToReset} onClose={() => setUserToReset(null)} />}
     </section>
+  );
+}
+
+function ResetPasswordDialog({ user, onClose }: { user: AdminUser; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<{ temporaryPassword: string; expiresAt: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+
+  useEffect(() => {
+    if (result) passwordRef.current?.focus();
+  }, [result]);
+
+  function close() {
+    if (pending) return;
+    dialogRef.current?.close();
+    onClose();
+  }
+
+  async function reset() {
+    if (pending || result) return;
+    setPending(true);
+    setError('');
+    try {
+      setResult(await authenticatedRequest<{ temporaryPassword: string; expiresAt: string }>(`/admin/users/${encodeURIComponent(user.id)}/password-reset`, {
+        method: 'POST', body: JSON.stringify({ confirm: true }),
+      }));
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : 'Chưa đặt lại được mật khẩu. Vui lòng thử lại.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function copyPassword() {
+    if (!result) return;
+    try {
+      await navigator.clipboard.writeText(result.temporaryPassword);
+      setCopied(true);
+    } catch {
+      passwordRef.current?.focus();
+      passwordRef.current?.select();
+    }
+  }
+
+  return (
+    <dialog ref={dialogRef} className="cm-admin-dialog cm-admin-account-dialog" aria-labelledby="cm-admin-reset-title"
+      onCancel={event => { event.preventDefault(); close(); }}>
+      <h2 id="cm-admin-reset-title">{result ? 'Mật khẩu tạm đã tạo' : 'Đặt lại mật khẩu?'}</h2>
+      <p className="cm-admin-account-identity"><strong>{user.name}</strong><span>{user.email}</span></p>
+      {result ? (
+        <>
+          <p>Chuyển mật khẩu tạm cho chủ tài khoản. Họ sẽ đặt mật khẩu riêng khi đăng nhập.</p>
+          <div className="cm-admin-temporary-password">
+            <input ref={passwordRef} aria-label="Mật khẩu tạm" value={result.temporaryPassword} readOnly autoComplete="off" spellCheck={false}
+              onFocus={event => event.currentTarget.select()} />
+            <button type="button" className="cm-admin-button" onClick={() => void copyPassword()}><Copy size={16} aria-hidden="true" /> Sao chép</button>
+          </div>
+          <p>Hết hạn lúc <time dateTime={result.expiresAt}>{passwordExpiry.format(new Date(result.expiresAt))}</time>.</p>
+          {copied && <p role="status">Đã sao chép mật khẩu tạm.</p>}
+        </>
+      ) : <p>Thao tác này tạo mật khẩu tạm và đăng xuất tài khoản khỏi các phiên hiện tại.</p>}
+      {error && <p className="cm-admin-error" role="alert">{error}</p>}
+      <div className="cm-admin-dialog-actions">
+        <button type="button" className="cm-admin-button" onClick={close} disabled={pending}>{result ? 'Đóng' : 'Hủy'}</button>
+        {!result && <button type="button" className="cm-admin-button cm-admin-primary" onClick={() => void reset()} disabled={pending}>
+          {pending ? 'Đang tạo…' : 'Tạo mật khẩu tạm'}
+        </button>}
+      </div>
+    </dialog>
   );
 }
 
@@ -308,14 +394,14 @@ function DeleteAccountDialog({ user, onClose, onDeleted }: {
   }
 
   return (
-    <dialog ref={dialogRef} className="cm-admin-dialog cm-admin-delete-dialog" role="alertdialog"
+    <dialog ref={dialogRef} className="cm-admin-dialog cm-admin-account-dialog" role="alertdialog"
       aria-labelledby="cm-admin-delete-title" aria-describedby="cm-admin-delete-description"
       onCancel={event => { event.preventDefault(); close(); }}>
       <h2 id="cm-admin-delete-title">Xóa tài khoản?</h2>
-      <p className="cm-admin-delete-account"><strong>{user.name}</strong><span>{user.email}</span></p>
+      <p className="cm-admin-account-identity"><strong>{user.name}</strong><span>{user.email}</span></p>
       <p id="cm-admin-delete-description">Tài khoản sẽ bị gỡ khỏi danh sách và mất quyền đăng nhập. Dữ liệu tài chính được giữ lại.</p>
       {error && <p className="cm-admin-error" role="alert">{error.message}</p>}
-      <div className="cm-admin-delete-actions">
+      <div className="cm-admin-dialog-actions">
         <button type="button" className="cm-admin-button" onClick={close} disabled={deleting}>{hasReceipts ? 'Đóng' : 'Hủy'}</button>
         {!hasReceipts && <button type="button" className="cm-admin-button cm-admin-delete-button" onClick={() => void remove()} disabled={deleting}>
           {deleting ? 'Đang xóa…' : 'Xác nhận xóa'}

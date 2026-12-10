@@ -10,8 +10,10 @@ export const requireAuth: RequestHandler = async (request, _response, next) => {
     const token = request.cookies?.capmoney_access;
     if (!token) throw new AppError(401, 'Vui lòng đăng nhập để tiếp tục', 'UNAUTHENTICATED');
     const claims = verifyAccessToken(token);
-    const user = await UserModel.findById(claims.sub).select('_id role status').lean();
-    if (!user || user.status !== 'active') throw new AppError(401, 'Phiên đăng nhập không còn hợp lệ', 'SESSION_INVALID');
+    const user = await UserModel.findById(claims.sub).select('_id role status sessionVersion').lean();
+    if (!user || user.status !== 'active' || (claims.sessionVersion ?? 0) !== (user.sessionVersion ?? 0)) {
+      throw new AppError(401, 'Phiên đăng nhập không còn hợp lệ', 'SESSION_INVALID');
+    }
     request.user = { id: String(user._id), role: user.role as 'user' | 'admin' };
     next();
   } catch (error) { next(error instanceof AppError ? error : new AppError(401, 'Phiên đăng nhập không còn hợp lệ', 'SESSION_INVALID')); }

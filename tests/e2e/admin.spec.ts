@@ -17,6 +17,8 @@ test('opens the private admin dashboard, searches for a user and filters their e
   let receiptUnavailable = true;
   let loggedIn = false;
   let deleteRequests = 0;
+  let passwordResetRequests = 0;
+  const temporaryPassword = 'af'.repeat(16);
   let bobDeleted = false;
   await page.route('**/api/**', route => {
     const { pathname, searchParams } = new URL(route.request().url());
@@ -45,12 +47,17 @@ test('opens the private admin dashboard, searches for a user and filters their e
       const index = Number(searchParams.get('page')) - 1;
       const matching = expenses.filter(row => (!from || row.dateKey >= from) && (!to || row.dateKey <= to));
       return route.fulfill({ json: {
-        user: alice, expenses: matching.slice(index, index + 1), total: matching.length, pageSize: 1, canDelete: false,
+        user: alice, expenses: matching.slice(index, index + 1), total: matching.length, pageSize: 1, canDelete: false, canResetPassword: true,
         summary: [{ currency: 'VND', spentMinor: matching.reduce((sum, row) => sum + row.amountMinor, 0) }],
       } });
     }
     if (pathname === `/api/admin/users/${bob.id}/expenses`) {
-      return route.fulfill({ json: { user: bob, expenses: [], summary: [], total: 0, pageSize: 30, canDelete: true } });
+      return route.fulfill({ json: { user: bob, expenses: [], summary: [], total: 0, pageSize: 30, canDelete: true, canResetPassword: true } });
+    }
+    if (pathname === `/api/admin/users/${alice.id}/password-reset` && route.request().method() === 'POST') {
+      passwordResetRequests++;
+      expect(route.request().postDataJSON()).toEqual({ confirm: true });
+      return route.fulfill({ json: { temporaryPassword, expiresAt: '2026-12-11T12:00:00Z' } });
     }
     if (pathname === `/api/admin/users/${bob.id}` && route.request().method() === 'DELETE') {
       deleteRequests++;
@@ -86,6 +93,20 @@ test('opens the private admin dashboard, searches for a user and filters their e
   const expensesTable = details.getByRole('table', { name: 'Lịch sử chi tiêu' });
   await expect(details.getByRole('heading', { name: alice.name })).toBeFocused();
   await expect(search).toBeHidden();
+  const resetPassword = details.getByRole('button', { name: 'Đặt lại mật khẩu' });
+  await resetPassword.click();
+  const resetDialog = page.getByRole('dialog', { name: 'Đặt lại mật khẩu?' });
+  await expect(resetDialog).toContainText(alice.email);
+  await resetDialog.getByRole('button', { name: 'Hủy', exact: true }).click();
+  expect(passwordResetRequests).toBe(0);
+  await resetPassword.click();
+  await resetDialog.getByRole('button', { name: 'Tạo mật khẩu tạm' }).click();
+  const secretDialog = page.getByRole('dialog', { name: 'Mật khẩu tạm đã tạo' });
+  await expect(secretDialog.getByLabel('Mật khẩu tạm')).toHaveValue(temporaryPassword);
+  await secretDialog.getByRole('button', { name: 'Đóng', exact: true }).click();
+  await expect(page.getByLabel('Mật khẩu tạm')).toHaveCount(0);
+  await expect(resetPassword).toBeFocused();
+  expect(passwordResetRequests).toBe(1);
   await expect(details).toContainText('165.000');
   await expect(expensesTable).toContainText('Ăn tối');
   const viewBill = expensesTable.getByRole('button', { name: 'Xem bill của Ăn tối' });

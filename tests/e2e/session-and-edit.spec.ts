@@ -118,6 +118,47 @@ test('does not refresh or loop when a login password is incorrect', async ({ pag
   expect(state.refreshes()).toBe(0);
 });
 
+test('opens the private password form after entering a temporary password', async ({ page }) => {
+  const temporaryPassword = 'fa'.repeat(16);
+  const newPassword = 'my-private-test-password';
+  let passwordChanged = false;
+  await page.route('**/api/auth/**', route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/auth/login') {
+      if (!passwordChanged) {
+        expect(request.postDataJSON().password).toBe(temporaryPassword);
+        return route.fulfill({ status: 403, json: { error: { code: 'PASSWORD_CHANGE_REQUIRED' } } });
+      }
+      expect(request.postDataJSON().password).toBe(newPassword);
+      return route.fulfill({ json: { user, profile: {} } });
+    }
+    if (path === '/api/auth/password/temporary') {
+      expect(request.postDataJSON()).toEqual({ email: user.email, temporaryPassword, newPassword });
+      passwordChanged = true;
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ status: 401, json: { error: { code: 'UNAUTHENTICATED' } } });
+  });
+
+  await page.goto('/login');
+  await page.getByRole('button', { name: 'Quên mật khẩu?' }).click();
+  await expect(page.getByRole('status')).toContainText('liên hệ quản trị viên');
+  await page.getByLabel('Email', { exact: true }).fill(user.email);
+  await page.getByLabel('Mật khẩu', { exact: true }).fill(temporaryPassword);
+  await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Đặt mật khẩu riêng' })).toBeVisible();
+  await page.getByLabel('Mật khẩu mới').fill(newPassword);
+  await page.getByLabel('Nhập lại mật khẩu').fill(newPassword);
+  await page.getByRole('button', { name: 'Lưu mật khẩu mới' }).click();
+  await expect(page.getByRole('status')).toContainText('Đã đặt mật khẩu mới.');
+  await expect(page.getByLabel('Mật khẩu', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Email', { exact: true })).toHaveValue(user.email);
+  await page.getByLabel('Mật khẩu', { exact: true }).fill(newPassword);
+  await page.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
+  await expect(page).toHaveURL(/\/app$/);
+});
+
 test('starts the camera on first permission grant and restarts it after cancelling an album crop', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await fixture(page);

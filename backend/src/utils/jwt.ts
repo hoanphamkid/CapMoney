@@ -1,7 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 
-export type AccessClaims = { sub: string; role: 'user' | 'admin'; type: 'access' };
+export type AccessClaims = { sub: string; role: 'user' | 'admin'; type: 'access'; sessionVersion?: number };
 
 export function signAccessToken(claims: Omit<AccessClaims, 'type'>) {
   return jwt.sign({ ...claims, type: 'access' }, env.JWT_SECRET, { expiresIn: '15m' });

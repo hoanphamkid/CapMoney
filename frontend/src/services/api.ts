@@ -270,7 +270,7 @@ async function requestOnce<T>(path: string, init: RequestInit = {}): Promise<T> 
   return body as T;
 }
 
-const publicAuthPaths = new Set(['/auth/login', '/auth/register', '/auth/refresh', '/auth/logout']);
+const publicAuthPaths = new Set(['/auth/login', '/auth/register', '/auth/refresh', '/auth/logout', '/auth/password/temporary']);
 let refreshPromise: Promise<void> | null = null;
 let sessionVersion = 0;
 
@@ -396,6 +396,8 @@ async function withFallback<T>(remoteCall: () => Promise<T>, localCall: () => T 
 }
 
 export const api = {
+  changeTemporaryPassword: (input: { email: string; temporaryPassword: string; newPassword: string }) =>
+    request<void>('/auth/password/temporary', { method: 'POST', body: JSON.stringify(input) }),
   generateReceiptIllustrations: (term: string, signal: AbortSignal) =>
     request<{ images: ReceiptIllustration[] }>('/transaction-illustrations', {
       method: 'POST', body: JSON.stringify({ term }), signal,

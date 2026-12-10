@@ -2,11 +2,13 @@ import { Router } from 'express';
 import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
-import { AppError } from '../middleware/error.js';
-import { SessionModel } from '../models/Session.js';
+import { AppError, logger } from '../middleware/error.js';
+import { deleteOlderSessions, SessionModel } from '../models/Session.js';
 import { TransactionModel } from '../models/Transaction.js';
 import { UserModel } from '../models/User.js';
 import { readPrivateImage } from '../services/storageService.js';
+import { randomToken } from '../utils/crypto.js';
+import { hashPassword } from '../utils/password.js';
 
 const pageNumber = z.coerce.number().int().min(1).max(1_000_000).default(1);
 const userSearch = z.object({ q: z.string().trim().max(100).default(''), page: pageNumber });
@@ -16,6 +18,8 @@ const expenseSearch = z.object({
   page: pageNumber,
 }).refine(({ from, to }) => !from || !to || from <= to, { message: 'Ngày kết thúc phải từ ngày bắt đầu trở đi.' });
 const objectId = z.string().regex(/^[a-f\d]{24}$/i);
+const confirmPasswordReset = z.object({ confirm: z.literal(true) });
+const temporaryPasswordLifetimeMs = 24 * 60 * 60 * 1000;
 const userPageSize = 20;
 const expensePageSize = 30;
 const visibleAccounts = { status: { $ne: 'deleted' } };
@@ -47,7 +51,7 @@ adminRouter.get('/users', async (request, response) => {
 adminRouter.get('/users/:userId/expenses', async (request, response) => {
   const userId = new Types.ObjectId(objectId.parse(request.params.userId));
   const { from, to, page } = expenseSearch.parse(request.query);
-  const user = await UserModel.findOne({ _id: userId, ...visibleAccounts }).select('name email role').lean();
+  const user = await UserModel.findOne({ _id: userId, ...visibleAccounts }).select('name email role status').lean();
   if (!user) throw new AppError(404, 'Không tìm thấy người dùng', 'USER_NOT_FOUND');
 
   const filter = {
@@ -73,6 +77,7 @@ adminRouter.get('/users/:userId/expenses', async (request, response) => {
   response.json({
     user: publicIdentity(user),
     canDelete: user.role !== 'admin' && !hasReceipt,
+    canResetPassword: user.role !== 'admin' && user.status === 'active',
     expenses: rows.map(({ _id, dateKey, transactionTime, note, categoryId, amountMinor, currency, status, source, imageKey, externalImageUrl }) => ({
       id: String(_id), dateKey, transactionTime, note: note ?? '', categoryId: categoryId ?? 'other',
       amountMinor, currency: currency ?? 'VND', status: status ?? 'posted', source: source ?? 'manual',
@@ -83,6 +88,34 @@ adminRouter.get('/users/:userId/expenses', async (request, response) => {
     total: summary.reduce((total, entry) => total + entry.count, 0),
     pageSize: expensePageSize,
   });
+});
+
+adminRouter.post('/users/:userId/password-reset', async (request, response) => {
+  const userId = objectId.parse(request.params.userId);
+  confirmPasswordReset.parse(request.body);
+  const target = await UserModel.findOne({ _id: userId, ...visibleAccounts }).select('role status sessionVersion').lean();
+  if (!target) throw new AppError(404, 'Không tìm thấy người dùng', 'USER_NOT_FOUND');
+  if (target.role === 'admin') throw new AppError(403, 'Thao tác này chỉ áp dụng cho tài khoản người dùng.', 'ADMIN_ACCOUNT');
+  if (target.status !== 'active') throw new AppError(409, 'Tài khoản đang bị khóa.', 'ACCOUNT_LOCKED');
+
+  const temporaryPassword = randomToken(16);
+  const passwordHash = await hashPassword(temporaryPassword);
+  const expiresAt = new Date(Date.now() + temporaryPasswordLifetimeMs);
+  const updated = await UserModel.findOneAndUpdate({
+    _id: target._id,
+    role: { $ne: 'admin' },
+    status: 'active',
+    sessionVersion: target.sessionVersion ?? { $exists: false },
+  }, {
+    $set: { passwordHash, temporaryPasswordExpiresAt: expiresAt },
+    $inc: { sessionVersion: 1 },
+  }, { new: true }).select('sessionVersion').lean();
+  if (!updated) throw new AppError(409, 'Tài khoản vừa thay đổi. Vui lòng thử lại.', 'ACCOUNT_CHANGED');
+
+  const audit = { adminId: request.user!.id, targetUserId: userId };
+  logger.info(audit, 'admin issued a temporary password');
+  await deleteOlderSessions(updated._id, updated.sessionVersion).catch(() => logger.warn(audit, 'could not remove revoked sessions'));
+  response.json({ temporaryPassword, expiresAt });
 });
 
 adminRouter.delete('/users/:userId', async (request, response) => {

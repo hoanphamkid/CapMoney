@@ -348,7 +348,7 @@
 .cm-admin-request-error p { margin: 0; }
 .cm-admin-pagination { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 12px; color: var(--admin-muted); font-size: .75rem; }
 
-.cm-admin-account-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+.cm-admin-account-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .cm-admin-delete-button, .cm-admin-delete-button:not(:disabled):hover { color: var(--admin-on-peach); background: var(--admin-peach); }
 .cm-admin-delete-button:not(:disabled):hover { border-color: var(--admin-alert); }
 .cm-admin-delete-notice { margin: 12px 0 0; padding: 11px 14px; border-radius: 11px; color: var(--admin-on-mint); background: var(--admin-mint); font-size: .875rem; }
@@ -367,12 +367,14 @@
   background: var(--admin-surface);
 }
 .cm-admin-dialog::backdrop { background: #100b1ace; }
-.cm-admin-delete-dialog { width: min(26rem, calc(100% - 24px)); padding: 20px; overflow: auto; }
-.cm-admin-delete-dialog h2 { margin: 0; font-size: 1.125rem; }
-.cm-admin-delete-dialog p { margin: 12px 0 0; font-size: .875rem; line-height: 1.55; overflow-wrap: anywhere; }
-.cm-admin-delete-account { padding: 10px; border-radius: 9px; background: var(--admin-quiet); }
-.cm-admin-delete-account span { display: block; color: var(--admin-muted); }
-.cm-admin-delete-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.cm-admin-account-dialog { width: min(26rem, calc(100% - 24px)); padding: 20px; overflow: auto; }
+.cm-admin-account-dialog h2 { margin: 0; font-size: 1.125rem; }
+.cm-admin-account-dialog p { margin: 12px 0 0; font-size: .875rem; line-height: 1.55; overflow-wrap: anywhere; }
+.cm-admin-account-identity { padding: 10px; border-radius: 9px; background: var(--admin-quiet); }
+.cm-admin-account-identity span { display: block; color: var(--admin-muted); }
+.cm-admin-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.cm-admin-temporary-password { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.cm-admin-temporary-password input { flex: 1 1 13rem; width: auto; min-width: 0; font-family: ui-monospace, monospace; font-size: .875rem; }
 
 .cm-admin-receipt-dialog { width: min(31rem, calc(100% - 32px)); }
 .cm-admin-receipt-dialog[open] { display: flex; flex-direction: column; }
