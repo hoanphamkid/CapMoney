@@ -1,17 +1,15 @@
 import { ArrowDownLeft, ArrowUpRight, CalendarDays, ChevronRight, CircleCheck, Clock3, HandCoins, Pencil, Plus, Search, Trash2, WalletCards, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { DraftLoanPhotos, LoanPhotoGallery, LoanPhotos, type DraftLoanPhoto } from '../components/LoanPhotos';
 import { ApiError, api, type Wallet } from '../services/api';
-import { countLoanPhotos, loansApi, MAX_LOAN_AMOUNT, type Loan, type LoanDetails, type LoanKind, type LoanPayment, type LoanPaymentInput, type LoanPhotoUpload } from '../services/loansApi';
+import { countLoanPhotos, loansApi, loanTodayKey, MAX_LOAN_AMOUNT, outstanding, type Loan, type LoanDetails, type LoanKind, type LoanPayment, type LoanPaymentInput, type LoanPhotoUpload } from '../services/loansApi';
 import './loans.css';
 
 const moneyFormat = new Intl.NumberFormat('vi-VN');
-const dateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' });
 const kindLabels = { borrow: 'Đi vay', lend: 'Cho mượn' };
 const money = (value: number) => moneyFormat.format(value) + ' ₫';
 const prettyDate = (date: string) => date.split('-').reverse().join('/');
-const outstanding = (loan: Loan) => loan.amount - loan.payments.reduce((total, payment) => total + payment.amount, 0);
 const normalize = (value: string) => value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/đ/g, 'd').trim();
 
 type Status = 'open' | 'due' | 'done' | 'all';
@@ -21,17 +19,18 @@ type Panel = { view: 'create'; kind: LoanKind }
   | { view: 'edit-payment' | 'remove-payment'; id: string; paymentId: string };
 
 export function LoansPage() {
+  const [searchParams] = useSearchParams();
   const [loans, setLoans] = useState<Loan[]>([]);
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [kind, setKind] = useState<LoanKind | 'all'>('all');
-  const [status, setStatus] = useState<Status>('open');
+  const [status, setStatus] = useState<Status>(() => searchParams.get('status') === 'due' ? 'due' : 'open');
   const [query, setQuery] = useState('');
   const [panel, setPanel] = useState<Panel | null>(null);
   const requestVersion = useRef(0);
-  const today = dateFormat.format(new Date());
+  const today = loanTodayKey();
 
   async function load() {
     const version = ++requestVersion.current;

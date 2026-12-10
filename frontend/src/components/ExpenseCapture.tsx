@@ -50,6 +50,7 @@ void incomeCategories;
 type ExpenseCaptureProps = {
   selectedDate: string;
   initialType?: 'expense' | 'income';
+  initialStep?: 'camera' | 'form';
   defaultWalletId?: string;
   onClose: () => void;
   onSaved: () => void;
@@ -58,13 +59,14 @@ type ExpenseCaptureProps = {
 export function ExpenseCapture({
   selectedDate,
   initialType = 'expense',
+  initialStep = 'camera',
   defaultWalletId,
   onClose,
   onSaved,
 }: ExpenseCaptureProps) {
   const { user } = useAuth();
   const { phoPrice, milkTeaPrice } = useSpendingReferencePrices(user?.email ?? '');
-  const [step, setStep] = useState<'camera' | 'form'>('camera');
+  const [step, setStep] = useState(initialStep);
   const [chosenType, setChosenType] = useState<'expense' | 'income'>();
   const [enteredExpr, setEnteredExpr] = useState<string | null>(null);
   const [enteredNote, setEnteredNote] = useState<string | null>(null);
@@ -454,6 +456,10 @@ export function ExpenseCapture({
               className="cm-pill-btn"
               disabled={saving || celebrate}
               onClick={() => {
+                if (initialStep === 'form' && !image) {
+                  onClose();
+                  return;
+                }
                 resetForCamera();
               }}
             >

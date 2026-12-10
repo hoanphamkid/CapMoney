@@ -22,13 +22,22 @@ export const MAX_LOAN_AMOUNT = 1_000_000_000_000;
 export const MAX_LOAN_PHOTOS = 10;
 const MAX_JPEG_LENGTH = 524_288;
 export const MAX_BATCH_JPEG_LENGTH = 262_144;
+const loanDateFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' });
+
+export function loanTodayKey() {
+  return loanDateFormat.format(new Date());
+}
+
+export function outstanding(loan: Loan) {
+  return loan.amount - loan.payments.reduce((total, payment) => total + payment.amount, 0);
+}
 
 export function countLoanPhotos(loan: Loan) {
   return (loan.photos?.length ?? 0) + loan.payments.reduce((sum, payment) => sum + (payment.photos?.length ?? 0), 0);
 }
 
 export const loansApi = {
-  list: () => authenticatedRequest<{ loans: Loan[] }>('/loans'),
+  list: (signal?: AbortSignal) => authenticatedRequest<{ loans: Loan[] }>('/loans', { signal }),
   create: (id: string, details: LoanDetails, photos: LoanPhotoUpload[]) => authenticatedRequest<{ loan: Loan }>('/loans', {
     method: 'POST', body: JSON.stringify({ id, ...details, photos }),
   }),

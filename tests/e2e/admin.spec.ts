@@ -75,7 +75,7 @@ test('opens the private admin dashboard, searches for a user and filters their e
   await expect(page.getByRole('heading', { name: 'Quản lý chi tiêu' })).toBeVisible();
   const dock = page.getByRole('navigation', { name: 'Điều hướng chính' });
   const adminTab = dock.getByRole('link', { name: 'Quản trị' });
-  await expect(dock.getByRole('link')).toHaveCount(5);
+  await expect(dock.getByRole('link')).toHaveCount(6);
   await expect(adminTab).toHaveAttribute('aria-current', 'page');
   await dock.getByRole('link', { name: 'Trang chủ' }).click();
   await expect(page).toHaveURL(/\/app$/);
@@ -214,7 +214,7 @@ test('blocks the admin page for regular accounts without requesting administrati
   await expect(page).toHaveURL(/\/app$/);
   await expect(page.getByRole('heading', { name: 'Quản lý chi tiêu' })).toHaveCount(0);
   const dock = page.getByRole('navigation', { name: 'Điều hướng chính' });
-  await expect(dock.getByRole('link')).toHaveCount(4);
+  await expect(dock.getByRole('link')).toHaveCount(5);
   await expect(dock.getByRole('link', { name: 'Quản trị' })).toHaveCount(0);
   expect(requested).toEqual([]);
 });

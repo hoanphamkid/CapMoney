@@ -107,4 +107,4 @@ function TemporaryPasswordForm({ credential, onClose }: { credential: TemporaryL
   </div>;
 }
 
-function Field({ label, icon, error, hint, children }: { label: string; icon?: ReactNode; error?: string; hint?: string; children: ReactNode }) { return <label className={`form-field ${error ? 'has-error' : ''}`}><span className="field-label">{label}{hint && <small>{hint}</small>}</span><span className="field-control">{icon && <span className="field-icon">{icon}</span>}{children}</span>{error && <small className="field-error">{error}</small>}</label>; }
+export function Field({ label, icon, error, hint, children }: { label: string; icon?: ReactNode; error?: string; hint?: string; children: ReactNode }) { return <label className={`form-field ${error ? 'has-error' : ''}`}><span className="field-label">{label}{hint && <small>{hint}</small>}</span><span className="field-control">{icon && <span className="field-icon">{icon}</span>}{children}</span>{error && <small className="field-error">{error}</small>}</label>; }

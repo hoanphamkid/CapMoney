@@ -97,7 +97,7 @@ html[data-color-mode] body { background: var(--home-bg); color: var(--home-ink);
 .cm-app-shell[data-app-theme] .cm-calc-key.done-tall.income { background: var(--home-success); color: var(--home-bg); }
 .cm-app-shell[data-app-theme] .cm-floating-mic-btn:not(.listening) { background: var(--home-accent); color: var(--home-on-accent); }
 
-.cm-app-shell[data-app-theme] :is(.cm-crop-modal, .cm-toolkit-redesign, .cm-story-card) { background: var(--home-panel); border-color: var(--home-line); color: var(--home-ink); }
+.cm-app-shell[data-app-theme] :is(.cm-crop-modal, .cm-story-card) { background: var(--home-panel); border-color: var(--home-line); color: var(--home-ink); }
 .cm-app-shell[data-app-theme] .cm-crop-header strong { color: var(--home-ink); }
 .cm-app-shell[data-app-theme] .cm-crop-header small { color: var(--home-muted); }
 .cm-app-shell[data-app-theme] :is(.cm-crop-icon-btn, .cm-crop-mini-btn, .cm-crop-tool-btn, .cm-story-icon-btn, .cm-story-nav-btn, .cm-story-period-btn) { background: var(--home-tint); color: var(--home-ink); border-color: var(--home-line); }
@@ -105,20 +105,20 @@ html[data-color-mode] body { background: var(--home-bg); color: var(--home-ink);
 .cm-app-shell[data-app-theme] .cm-crop-stage { border-color: var(--home-line); }
 .cm-app-shell[data-app-theme] .cm-crop-slider { accent-color: var(--home-accent); }
 
-.cm-app-shell[data-app-theme] .cm-toolkit-redesign :is(.cm-toolkit-new-nav button, .cm-toolkit-action-grid button, .cm-goal-quick-grid button, .cm-toolkit-outline-btn, .cm-challenge-cell) { background: var(--home-tint); border-color: var(--home-line); color: var(--home-ink); }
-.cm-app-shell[data-app-theme] .cm-toolkit-redesign :is(.cm-toolkit-new-nav button.active, .cm-toolkit-primary-btn, .cm-challenge-cell.done) { background: var(--home-accent); border-color: var(--home-accent); color: var(--home-on-accent); }
-.cm-app-shell[data-app-theme] :is(.cm-toolkit-kicker, .cm-toolkit-lock) { color: var(--home-accent); }
-.cm-app-shell[data-app-theme] :is(.cm-toolkit-overview-hero, .cm-week-hero, .cm-goal-card, .cm-challenge-hero, .cm-toolkit-next-card,
-  .cm-toolkit-stat-grid > div, .cm-story-stat-box, .cm-story-chart-box, .cm-goal-input-row, .cm-goal-edit, .cm-week-progress-card, .cm-toolkit-control-card, .cm-toolkit-pro-lock) {
+.cm-app-shell[data-app-theme] .cm-toolkit-page :is(.cm-toolkit-new-nav button, .cm-toolkit-action-grid button, .cm-goal-quick-grid button, .cm-toolkit-outline-btn, .cm-challenge-cell) { background: var(--home-tint); border-color: var(--home-line); color: var(--home-ink); }
+.cm-app-shell[data-app-theme] .cm-toolkit-page :is(.cm-toolkit-new-nav button[aria-selected='true'], .cm-toolkit-primary-btn, .cm-challenge-cell.done) { background: var(--home-accent); border-color: var(--home-accent); color: var(--home-on-accent); }
+.cm-app-shell[data-app-theme] .cm-toolkit-lock { color: currentColor; }
+.cm-app-shell[data-app-theme] :is(.cm-toolkit-overview-hero, .cm-goal-card, .cm-challenge-hero, .cm-toolkit-next-card,
+  .cm-toolkit-stat-grid > div, .cm-story-stat-box, .cm-story-chart-box, .cm-goal-input-row, .cm-goal-edit, .cm-toolkit-control-card, .cm-toolkit-pro-lock) {
   background: var(--home-tint);
   border-color: var(--home-line);
   color: var(--home-ink);
 }
-.cm-app-shell[data-app-theme] :is(.cm-toolkit-new-header strong, .cm-toolkit-new-body strong, .cm-story-brand strong,
+.cm-app-shell[data-app-theme] :is(.cm-toolkit-new-body strong, .cm-story-brand strong,
   .cm-story-chart-head strong, .cm-toolkit-section-title span, .cm-goal-amount b) { color: var(--home-ink); }
-.cm-app-shell[data-app-theme] :is(.cm-toolkit-new-header small, .cm-toolkit-new-body small, .cm-toolkit-pro-lock p,
+.cm-app-shell[data-app-theme] :is(.cm-toolkit-new-body small, .cm-toolkit-pro-lock p,
   .cm-toolkit-next-card span, .cm-goal-amount span, .cm-goal-label, .cm-goal-edit label, .cm-toolkit-field, .cm-story-page-indicator, .cm-story-brand small) { color: var(--home-muted); }
-.cm-app-shell[data-app-theme] :is(.cm-challenge-hero span, .cm-toolkit-overview-hero span, .cm-week-hero span, .cm-toolkit-pro-lock > svg) { color: var(--home-accent); }
+.cm-app-shell[data-app-theme] :is(.cm-challenge-hero span, .cm-toolkit-overview-hero span, .cm-toolkit-pro-lock > svg) { color: var(--home-accent); }
 .cm-app-shell[data-app-theme] :is(.cm-story-stat-box.income strong, .cm-goal-percent, .cm-challenge-progress-head strong, .cm-toolkit-stat-grid strong.income) { color: var(--home-success); }
 .cm-app-shell[data-app-theme] :is(.cm-story-stat-box.expense strong, .cm-toolkit-reset) { color: var(--home-danger); }
 .cm-app-shell[data-app-theme] .cm-toolkit-overview-ring { background: conic-gradient(var(--home-success) var(--ring-progress), var(--home-line) 0); }

@@ -9,7 +9,6 @@ import { Analytics } from '@vercel/analytics/react';
 import { BrowserRouter } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
-import { WelcomeDialog } from './components/WelcomeDialog';
 import { App } from './App';
 import './styles.css';
 import './motion.css';
@@ -26,7 +25,6 @@ createRoot(root).render(
         <ThemeProvider>
           <AuthProvider>
             <App />
-            <WelcomeDialog />
             <Analytics beforeSend={event => ({ ...event, url: event.url.split(/[?#]/, 1)[0] })} />
           </AuthProvider>
         </ThemeProvider>

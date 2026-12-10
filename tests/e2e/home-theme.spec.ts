@@ -68,9 +68,10 @@ test('applies a home theme on mobile and remembers it after reload', async ({ pa
   await expect(classic.locator('[data-theme-sample]')).toHaveCSS('color', 'rgb(145, 187, 255)');
   await dialog.getByRole('button', { name: 'Xong' }).click();
   await expect(launcher).toBeFocused();
-  await expect.poll(() => home.locator('.cm-home-theme-cat').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   await expect(page.locator('.cm-toolbar-row')).toBeInViewport({ ratio: 1 });
   await expect(launcher).toBeInViewport({ ratio: 1 });
+  await page.getByRole('link', { name: 'Hũ & Chia bill' }).click();
+  await expect.poll(() => page.locator('.cm-toolkit-page-cat').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
 
   await page.goto('/app/settings');
   await expect(page.locator('.cm-app-shell')).toHaveAttribute('data-app-theme', 'sleepy-cat');
@@ -416,7 +417,7 @@ test('reaches each dock tab with the frog tongue on a narrow screen', async ({ p
   await expect.poll(() => frog.evaluate((sprite: HTMLImageElement) => sprite.naturalWidth)).toBeGreaterThan(0);
   await expect(tongue).toHaveCount(0);
 
-  for (const name of ['Thống kê', 'Vay & cho mượn', 'Cá nhân', 'Trang chủ']) {
+  for (const name of ['Thống kê', 'Hũ & Chia bill', 'Vay & cho mượn', 'Cá nhân', 'Trang chủ']) {
     const tab = dock.getByRole('link', { name });
     await tab.click();
     await expect(tab).toHaveAttribute('aria-current', 'page');

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { changePassword, changeTemporaryPassword, login, logout, logoutOtherSessions, me, refresh, register, sessions, updateMe } from '../controllers/authController.js';
+import { changePassword, changeTemporaryPassword, forgotPassword, login, logout, logoutOtherSessions, me, refresh, register, resetPassword, sessions, updateMe } from '../controllers/authController.js';
 import { createProOrder, getProCheckout } from '../controllers/proPayments.js';
 import { requireAuth } from '../middleware/auth.js';
 
@@ -8,6 +8,8 @@ authRouter.post('/register', register);
 authRouter.post('/login', login);
 authRouter.post('/refresh', refresh);
 authRouter.post('/logout', logout);
+authRouter.post('/forgot-password', forgotPassword);
+authRouter.post('/reset-password', resetPassword);
 authRouter.get('/me', requireAuth, me);
 authRouter.patch('/me', requireAuth, updateMe);
 authRouter.get('/pro', requireAuth, getProCheckout);

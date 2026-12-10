@@ -10,7 +10,7 @@
   }
 
   .cm-app-shell :is(.panel, .metric-card, .ledger-row, .wallet-card, .settings-card,
-    .cm-toolkit-launcher, .cm-summary-card, .cm-lookback-strip, .cm-budget-home-card,
+    .cm-summary-card, .cm-lookback-strip, .cm-budget-home-card,
     .cm-calendar-board, .money-balance-panel, .money-wallet-card, .money-activity,
     .loans-overview, .loans-journal, .cm-settings-identity, .cm-settings-group, .cm-settings-detail),
   .cm-app-shell dialog[open], .auth-page :is(.auth-panel-inner, .showcase-copy, .showcase-visual) {

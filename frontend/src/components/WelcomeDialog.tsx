@@ -1,9 +1,8 @@
 import { ArrowRight, X } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import '../welcome.css';
 
-export function WelcomeDialog() {
-  const [show, setShow] = useState(true);
+export function WelcomeDialog({ onDismiss }: { onDismiss: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
 
   useLayoutEffect(() => {
@@ -11,14 +10,12 @@ export function WelcomeDialog() {
     if (!element) return;
     element.showModal();
     return () => element.close();
-  }, [show]);
+  }, []);
 
   function dismiss() {
     dialog.current?.close();
-    setShow(false);
+    onDismiss();
   }
-
-  if (!show) return null;
 
   return (
     <dialog

@@ -10,17 +10,26 @@
   grid-template-columns: repeat(var(--cm-dock-count), minmax(0, 1fr));
 }
 
-.cm-dock-admin-tab {
+.cm-dock-caption {
   display: grid;
   justify-items: center;
   gap: 1px;
 }
 
-.cm-dock-admin-tab small {
+.cm-dock-caption small {
   font-size: 9px;
   font-weight: 700;
   line-height: 1.2;
   white-space: nowrap;
+}
+
+@media (max-width: 360px) {
+  .cm-bottom-dock[data-compact] {
+    --cm-dock-frog-width: 32px;
+    width: calc(100vw - 14px);
+    padding-inline: 4px;
+  }
+  .cm-bottom-dock[data-compact] .cm-dock-frog-sprite { width: 32px; height: 32px; }
 }
 
 .cm-dock-frog {

@@ -7,7 +7,7 @@ import { ApiError, authenticatedRequest } from '../services/api';
 export type BudgetConfig = { monthlyLimit: number; dailyLimit: number; categoryLimits: Record<string, number> };
 export type SavingsJarState = {
   goalName: string; targetAmount: number; savedAmount: number;
-  history: Array<{ id: string; amount: number; date: string }>;
+  history: Array<{ id: string; amount: number; date: string; note?: string }>;
 };
 type Tools = { budget: BudgetConfig; savings: SavingsJarState; challenge30: number[] };
 type ToolKey = keyof Tools;

@@ -16,6 +16,6 @@ export type ProCheckout =
   | { status: 'paid' };
 
 export const PRO_FEATURES = {
-  week: { title: 'Kế hoạch tuần', detail: 'Theo dõi ngân sách tuần và số tiền có thể chi mỗi ngày.' },
+  week: { title: 'Chi tiêu tuần', detail: 'Xem số tiền đã chi từng ngày và tra lại các tuần trước.' },
   split: { title: 'Chia bill nhóm', detail: 'Tính phần của mỗi người, thêm tiền tip và sao chép kết quả.' },
 } as const;

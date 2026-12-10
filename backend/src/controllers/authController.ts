@@ -1,8 +1,10 @@
+import { waitUntil } from '@vercel/functions';
 import type { RequestHandler } from 'express';
 import { z } from 'zod';
-import { UserModel } from '../models/User.js';
+import { env } from '../config/env.js';
+import { emailPasswordResetFields, UserModel } from '../models/User.js';
 import { ProfileModel } from '../models/Profile.js';
-import { SessionModel } from '../models/Session.js';
+import { deleteOlderSessions, SessionModel } from '../models/Session.js';
 import { AppError, logger } from '../middleware/error.js';
 import { hashPassword, verifyPassword } from '../utils/password.js';
 import { hashToken, randomToken } from '../utils/crypto.js';
@@ -28,7 +30,11 @@ const temporaryPasswordSchema = passwordSchema.pick({ newPassword: true }).exten
   email: loginSchema.shape.email,
   temporaryPassword: z.string().regex(/^[a-f0-9]{32}$/),
 });
-const consumedReset = { temporaryPasswordExpiresAt: 1 };
+const forgotPasswordSchema = z.object({ email: z.string().trim().max(254).email('Email không hợp lệ') });
+const resetPasswordSchema = passwordSchema.pick({ newPassword: true }).extend({ token: z.string().regex(/^[a-f0-9]{64}$/) });
+const passwordResetLifetimeMs = 15 * 60 * 1000;
+const passwordResetCooldownMs = 60 * 1000;
+const consumedReset = { ...emailPasswordResetFields, temporaryPasswordExpiresAt: 1 };
 
 const ACCESS_COOKIE = 'capmoney_access';
 const REFRESH_COOKIE = 'capmoney_refresh';
@@ -168,6 +174,62 @@ export const changeTemporaryPassword: RequestHandler = async (request, response)
   });
   if (!result.matchedCount) throw invalidTemporaryPassword();
   response.status(204).send();
+};
+
+export const forgotPassword: RequestHandler = (request, response) => {
+  const { email } = forgotPasswordSchema.parse(request.body);
+  const link = new URL('/reset-password', env.CLIENT_URL);
+  if (env.NODE_ENV === 'production' && (env.MAIL_TRANSPORT !== 'smtp' || !env.SMTP_HOST || link.protocol !== 'https:')) {
+    throw new AppError(503, 'Dịch vụ gửi email khôi phục chưa sẵn sàng.', 'PASSWORD_RESET_UNAVAILABLE');
+  }
+
+  waitUntil(sendPasswordResetLink(email.toLowerCase(), link).catch(err => {
+    logger.warn({ err }, 'could not send password reset email');
+  }));
+  response.set('Cache-Control', 'no-store').status(204).send();
+};
+
+async function sendPasswordResetLink(email: string, link: URL) {
+  const token = randomToken(32);
+  const now = new Date();
+  const user = await UserModel.findOneAndUpdate({ email, status: 'active', $or: [
+    { passwordResetRequestedAt: { $exists: false } },
+    { passwordResetRequestedAt: { $lte: new Date(now.getTime() - passwordResetCooldownMs) } },
+  ] }, { $set: {
+    passwordResetTokenHash: hashToken(token),
+    passwordResetExpiresAt: new Date(now.getTime() + passwordResetLifetimeMs),
+    passwordResetRequestedAt: now,
+  } }).select('_id').lean();
+  if (!user) return;
+
+  link.hash = `token=${token}`;
+  await sendMail({
+    to: email,
+    subject: 'Đặt lại mật khẩu CapMoney',
+    text: `Bạn có thể đặt lại mật khẩu CapMoney trong vòng 15 phút bằng liên kết sau.\n\n${link.href}\n\nNếu bạn không gửi yêu cầu này, bạn có thể bỏ qua email.`,
+  });
+}
+
+export const resetPassword: RequestHandler = async (request, response) => {
+  const { token, newPassword } = resetPasswordSchema.parse(request.body);
+  const passwordResetTokenHash = hashToken(token);
+  const validReset = () => ({ passwordResetTokenHash, passwordResetExpiresAt: { $gt: new Date() }, status: 'active' });
+  const invalidReset = () => new AppError(400, 'Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.', 'PASSWORD_RESET_INVALID');
+  if (!await UserModel.exists(validReset())) throw invalidReset();
+
+  const passwordHash = await hashPassword(newPassword);
+  const user = await UserModel.findOneAndUpdate(validReset(), {
+    $set: { passwordHash },
+    $unset: consumedReset,
+    $inc: { sessionVersion: 1 },
+  }, { new: true }).select('email sessionVersion').lean();
+  if (!user) throw invalidReset();
+
+  waitUntil(Promise.all([
+    deleteOlderSessions(user._id, user.sessionVersion),
+    sendMail({ to: user.email, subject: 'Mật khẩu CapMoney đã thay đổi', text: 'Mật khẩu CapMoney của bạn đã được đặt lại. Nếu bạn không thực hiện thao tác này, hãy liên hệ hỗ trợ.' }),
+  ]).catch(err => logger.warn({ err }, 'could not finish password reset follow-up')));
+  response.set('Cache-Control', 'no-store').status(204).send();
 };
 
 export const sessions: RequestHandler = async (request, response) => {

@@ -1,0 +1,141 @@
+.cm-calendar-reminder {
+  --reminder-color: var(--home-warning);
+  position: fixed;
+  inset: auto 0 max(20px, env(safe-area-inset-bottom));
+  width: min(450px, calc(100% - 32px));
+  max-height: calc(100dvh - 40px);
+  margin: 0 auto;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--home-line);
+  border-radius: 22px;
+  background: var(--home-panel);
+  color: var(--home-ink);
+  box-shadow: 0 -8px 44px #080a144d;
+}
+
+.cm-calendar-reminder[data-kind='expense'] { --reminder-color: var(--home-accent); }
+.cm-calendar-reminder[data-urgent='true'] { --reminder-color: var(--home-danger); }
+html:has(.cm-calendar-reminder[open]) { overflow: hidden; }
+
+.cm-calendar-reminder::backdrop {
+  background: #0b101a65;
+}
+
+.cm-calendar-reminder-summary {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  padding: 19px 54px 17px 18px;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--reminder-color) 9%, var(--home-panel)), var(--home-panel) 88%);
+}
+
+.cm-calendar-reminder-icon {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--reminder-color) 26%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--reminder-color) 16%, var(--home-panel));
+  color: var(--reminder-color);
+}
+
+.cm-calendar-reminder h2 {
+  margin: 1px 0 0;
+  font-size: 1.08rem;
+  line-height: 1.35;
+}
+
+.cm-calendar-reminder p {
+  margin: 4px 0 0;
+  color: var(--home-muted);
+  font-size: .84rem;
+  line-height: 1.5;
+}
+
+.cm-calendar-reminder-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr);
+  gap: 10px;
+  padding: 13px 18px 16px;
+  border-top: 1px solid var(--home-line);
+}
+
+.cm-calendar-reminder-actions :is(a, button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 46px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 11px;
+  font-size: .82rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.cm-calendar-reminder-action {
+  background: var(--home-accent);
+  color: var(--home-on-accent);
+}
+
+.cm-calendar-reminder-action:hover {
+  background: color-mix(in srgb, var(--home-accent) 88%, var(--home-ink));
+}
+
+.cm-calendar-reminder-action svg { flex-shrink: 0; }
+
+.cm-calendar-reminder .cm-calendar-reminder-dismiss {
+  border: 1px solid var(--home-line);
+  background: transparent;
+  color: var(--home-ink);
+}
+
+.cm-calendar-reminder-close {
+  position: absolute;
+  top: 13px;
+  right: 12px;
+  display: grid;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--home-muted);
+}
+
+.cm-calendar-reminder :is(.cm-calendar-reminder-dismiss, .cm-calendar-reminder-close):hover {
+  background: var(--home-tint);
+  color: var(--home-ink);
+}
+
+.cm-calendar-reminder :focus-visible { outline: 2px solid var(--home-accent); outline-offset: 2px; }
+
+@media (max-width: 520px) {
+  .cm-calendar-reminder {
+    bottom: 0;
+    width: 100%;
+    max-width: none;
+    max-height: calc(100dvh - 12px);
+    padding-bottom: env(safe-area-inset-bottom);
+    border-width: 1px 0 0;
+    border-radius: 22px 22px 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cm-app-shell .cm-calendar-reminder[open] {
+    animation: cmReminderSlideUp 260ms var(--cm-motion-ease, ease-out) both;
+  }
+}
+
+@keyframes cmReminderSlideUp {
+  from { transform: translateY(calc(100% + 20px)); }
+  to { transform: translateY(0); }
+}

@@ -17,6 +17,9 @@ const UserSchema = new Schema({
   email: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
   passwordHash: { type: String, required: true, select: false },
   temporaryPasswordExpiresAt: { type: Date, select: false },
+  passwordResetTokenHash: { type: String, select: false, index: { sparse: true } },
+  passwordResetExpiresAt: { type: Date, select: false },
+  passwordResetRequestedAt: { type: Date, select: false },
   sessionVersion: { type: Number, default: 0 },
   name: { type: String, required: true, trim: true, maxlength: 80 },
   phone: { type: String, trim: true, maxlength: 24 },
@@ -30,3 +33,4 @@ const UserSchema = new Schema({
 
 export type UserDocument = InferSchemaType<typeof UserSchema> & { _id: Schema.Types.ObjectId };
 export const UserModel = model('User', UserSchema);
+export const emailPasswordResetFields = { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 };

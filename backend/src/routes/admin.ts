@@ -5,7 +5,7 @@ import { requireAdmin, requireAuth } from '../middleware/auth.js';
 import { AppError, logger } from '../middleware/error.js';
 import { deleteOlderSessions, SessionModel } from '../models/Session.js';
 import { TransactionModel } from '../models/Transaction.js';
-import { UserModel } from '../models/User.js';
+import { emailPasswordResetFields, UserModel } from '../models/User.js';
 import { readPrivateImage } from '../services/storageService.js';
 import { randomToken } from '../utils/crypto.js';
 import { hashPassword } from '../utils/password.js';
@@ -108,6 +108,7 @@ adminRouter.post('/users/:userId/password-reset', async (request, response) => {
     sessionVersion: target.sessionVersion ?? { $exists: false },
   }, {
     $set: { passwordHash, temporaryPasswordExpiresAt: expiresAt },
+    $unset: emailPasswordResetFields,
     $inc: { sessionVersion: 1 },
   }, { new: true }).select('sessionVersion').lean();
   if (!updated) throw new AppError(409, 'Tài khoản vừa thay đổi. Vui lòng thử lại.', 'ACCOUNT_CHANGED');

@@ -13,7 +13,7 @@ const envSchema = z.object({
   MAIL_TRANSPORT: z.enum(['file', 'smtp']).default('file'),
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(587),
-  SMTP_SECURE: z.coerce.boolean().default(false),
+  SMTP_SECURE: z.preprocess(value => value === '' ? undefined : value, z.stringbool().default(false)),
   SMTP_USER: z.string().optional(),
   SMTP_PASS: z.string().optional(),
   SMTP_FROM: z.string().default('CapMoney <no-reply@capmoney.local>'),

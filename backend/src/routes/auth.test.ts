@@ -324,3 +324,70 @@ describe('administrator password reset', () => {
     })).body.error.code).toBe('TEMPORARY_PASSWORD_INVALID');
   });
 });
+
+describe('password recovery', () => {
+  it('verifies ownership by email, consumes the link once, and revokes old sessions', async () => {
+    const sendMail = vi.spyOn(mailService, 'sendMail').mockResolvedValue({ mode: 'smtp' });
+    const email = 'recovery@example.test';
+    const previousPassword = 'old-test-password';
+    const newPassword = 'new-test-password';
+    const user = await UserModel.create({ email, name: 'Recovery', passwordHash: await hashPassword(previousPassword) });
+    const client = request.agent(app);
+    expect((await client.post('/api/auth/login').send({ email, password: previousPassword })).status).toBe(200);
+
+    const forgot = (email: string) => request(app).post('/api/auth/forgot-password').send({ email });
+    const [known, duplicate, unknown] = await Promise.all([forgot(email.toUpperCase()), forgot(email), forgot('unknown@example.test')]);
+    for (const result of [known, duplicate, unknown]) {
+      expect(result.status).toBe(204);
+      expect(result.headers['cache-control']).toBe('no-store');
+      expect(result.text).toBe('');
+    }
+    await vi.waitFor(() => expect(sendMail).toHaveBeenCalledTimes(1));
+    expect(sendMail.mock.calls[0][0].to).toBe(email);
+    const link = new URL(sendMail.mock.calls[0][0].text.match(/https?:\/\/\S+/)![0]);
+    expect(link.origin).toBe(new URL(env.CLIENT_URL).origin);
+    expect(link.pathname).toBe('/reset-password');
+    const token = new URLSearchParams(link.hash.slice(1)).get('token');
+    expect(token).toMatch(/^[a-f0-9]{64}$/);
+    const saved = await UserModel.findById(user._id).select('+passwordResetTokenHash +passwordResetExpiresAt').lean();
+    expect(saved?.passwordResetTokenHash).not.toBe(token);
+    expect(saved?.passwordResetExpiresAt?.getTime()).toBeGreaterThan(Date.now());
+
+    const reset = (payload: object) => request(app).post('/api/auth/reset-password').send(payload);
+    expect((await reset({ email, newPassword })).status).toBe(400);
+    expect((await client.get('/api/auth/me')).status).toBe(200);
+    const results = await Promise.all([reset({ token, newPassword }), reset({ token, newPassword })]);
+    expect(results.map(result => result.status).sort()).toEqual([204, 400]);
+    expect((await reset({ token, newPassword })).body.error.code).toBe('PASSWORD_RESET_INVALID');
+    expect((await client.get('/api/auth/me')).status).toBe(401);
+    expect((await client.post('/api/auth/refresh')).status).toBe(401);
+    expect((await client.post('/api/auth/login').send({ email, password: previousPassword })).status).toBe(401);
+    expect((await client.post('/api/auth/login').send({ email, password: newPassword })).status).toBe(200);
+    expect((await client.post('/api/auth/refresh')).status).toBe(200);
+    expect((await client.get('/api/auth/me')).status).toBe(200);
+    await vi.waitFor(() => expect(sendMail).toHaveBeenCalledTimes(2));
+    expect(sendMail.mock.calls[1][0].text).not.toContain(newPassword);
+  });
+
+  it('rejects expired reset links and clears outstanding links when the password is changed', async () => {
+    const sendMail = vi.spyOn(mailService, 'sendMail').mockResolvedValue({ mode: 'smtp' });
+    const email = 'expiry@example.test';
+    const password = 'old-test-password';
+    const user = await UserModel.create({ email, name: 'Expiry', passwordHash: await hashPassword(password) });
+    const tokenFromMail = async (index: number) => {
+      expect((await request(app).post('/api/auth/forgot-password').send({ email })).status).toBe(204);
+      await vi.waitFor(() => expect(sendMail).toHaveBeenCalledTimes(index + 1));
+      return sendMail.mock.calls[index][0].text.match(/#token=([a-f0-9]{64})/)![1];
+    };
+    const reset = (token: string) => request(app).post('/api/auth/reset-password').send({ token, newPassword: 'reset-test-password' });
+
+    const expiredToken = await tokenFromMail(0);
+    await UserModel.updateOne({ _id: user._id }, { $set: { passwordResetExpiresAt: new Date(0), passwordResetRequestedAt: new Date(0) } });
+    expect((await reset(expiredToken)).body.error.code).toBe('PASSWORD_RESET_INVALID');
+    const token = await tokenFromMail(1);
+    const client = request.agent(app);
+    expect((await client.post('/api/auth/login').send({ email, password })).status).toBe(200);
+    expect((await client.post('/api/auth/password').send({ currentPassword: password, newPassword: 'changed-test-password' })).status).toBe(204);
+    expect((await reset(token)).body.error.code).toBe('PASSWORD_RESET_INVALID');
+  });
+});

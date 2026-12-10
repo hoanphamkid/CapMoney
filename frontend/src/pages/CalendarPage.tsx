@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
+  Building2,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -11,25 +12,24 @@ import {
   Flame,
   Image as ImageIcon,
   LayoutGrid,
-  Leaf,
   Paintbrush,
-  PiggyBank,
   Plus,
   Search,
   ShieldCheck,
   Sparkles,
   Target,
+  WalletCards,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ExpenseCapture } from '../components/ExpenseCapture';
 import { ExpenseDetail } from '../components/ExpenseDetail';
-import { HomeThemePicker, SLEEPY_CAT_IMAGE } from '../components/HomeThemePicker';
+import { HomeThemePicker } from '../components/HomeThemePicker';
 import { LookbackModal } from '../components/LookbackModal';
-import { SmartToolkitModal } from '../components/SmartToolkitModal';
 import { WalkingPets } from '../components/WalkingPets';
 import { AccountAvatar } from '../components/AccountAvatar';
+import { CalendarReminderDialog } from '../components/CalendarReminderDialog';
 import { SpendingLimitModal } from '../components/SpendingLimitModal';
 import { useAccountTool } from '../hooks/useAccountTool';
 import { useAuth } from '../contexts/AuthContext';
@@ -40,6 +40,11 @@ import { api, type CalendarEvent, type Transaction, type Wallet } from '../servi
 import { ALL_CATEGORY_LABELS } from '../constants/categories';
 
 const weekdayLabels = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+const walletGroups = [
+  { value: 'wallet', label: 'Wallet', icon: WalletCards },
+  { value: 'bank', label: 'Bank', icon: Building2 },
+] as const;
+type WalletGroup = (typeof walletGroups)[number]['value'];
 
 const categoryNames: Record<string, string> = {
   food: 'Ăn uống',
@@ -57,7 +62,7 @@ const categoryNames: Record<string, string> = {
 };
 Object.assign(categoryNames, ALL_CATEGORY_LABELS);
 
-export function CalendarPage() {
+export function CalendarPage({ onEntryReminderHandled }: { onEntryReminderHandled?: (shown: boolean) => void }) {
   const { user, profile } = useAuth();
   const { theme: homeTheme } = useAppTheme();
   const navigate = useNavigate();
@@ -68,10 +73,12 @@ export function CalendarPage() {
   const [daySlideAnim, setDaySlideAnim] = useState<'next' | 'prev' | null>(null);
   const [captureDate, setCaptureDate] = useState<string | null>(null);
   const [captureType, setCaptureType] = useState<'expense' | 'income'>('expense');
+  const [manualCapture, setManualCapture] = useState(false);
   const [detailEvent, setDetailEvent] = useState<CalendarEvent | null>(null);
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [wallets, setWallets] = useState<Wallet[]>([]);
+  const [walletGroup, setWalletGroup] = useState<WalletGroup | null>(null);
   const requestVersion = useRef(0);
   const [loading, setLoading] = useState(true);
 
@@ -82,9 +89,8 @@ export function CalendarPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [lookbackPeriod, setLookbackPeriod] = useState<1 | 3 | 7 | null>(null);
   const [budgetModalOpen, setBudgetModalOpen] = useState(false);
-  const [toolkitOpen, setToolkitOpen] = useState(false);
   const [themePickerOpen, setThemePickerOpen] = useState(false);
-  const budget = useAccountTool('budget').value;
+  const { value: budget, ready: budgetReady, loading: budgetLoading } = useAccountTool('budget');
 
   const monthRange = useMemo(() => {
     const year = cursor.getFullYear();
@@ -94,12 +100,25 @@ export function CalendarPage() {
     return { from: toDateKey(first), to: toDateKey(last), year, month, daysInMonth: last.getDate(), firstWeekdayOffset: (first.getDay() + 6) % 7 };
   }, [cursor]);
   const scope = { from: monthRange.from, to: monthRange.to };
+  const { visibleWalletIds, selectedWalletId } = useMemo(() => {
+    const matches = walletGroup ? wallets.filter(wallet => (wallet.type === 'bank') === (walletGroup === 'bank')) : null;
+    return {
+      visibleWalletIds: matches && new Set(matches.map(wallet => wallet.id)),
+      selectedWalletId: matches?.length === 1 ? matches[0].id : undefined,
+    };
+  }, [walletGroup, wallets]);
   const search = searchQuery.trim().toLowerCase();
   const searchCategories = search ? Object.keys(categoryNames)
     .filter(key => categoryNames[key].toLowerCase().includes(search)).join(',') : undefined;
+  const now = new Date();
+  const today = toDateKey(now);
+  const isCurrentMonth = today >= scope.from && today <= scope.to;
   const monthStats = useTransactionStats(scope);
-  const searchStats = useTransactionStats({ ...scope, search, searchCategories, searchMode: 'calendar' }, Boolean(search));
-  const visibleStats = search ? searchStats.data : monthStats.data;
+  const todayStats = useTransactionStats({ from: today, to: today }, !isCurrentMonth);
+  const todaySummary = isCurrentMonth ? monthStats : todayStats;
+  const shouldLoadSearchSummary = Boolean(search) && !visibleWalletIds;
+  const searchStats = useTransactionStats({ ...scope, search, searchCategories, searchMode: 'calendar' }, shouldLoadSearchSummary);
+  const visibleStats = visibleWalletIds ? undefined : search ? searchStats.data : monthStats.data;
 
   const reload = async (quiet = false) => {
     const version = ++requestVersion.current;
@@ -110,7 +129,8 @@ export function CalendarPage() {
     if (walletRes.status === 'fulfilled') setWallets(walletRes.value.wallets);
     if (quiet) {
       void monthStats.refetch();
-      if (search) void searchStats.refetch();
+      if (!isCurrentMonth) void todayStats.refetch();
+      if (shouldLoadSearchSummary) void searchStats.refetch();
     }
     setLoading(false);
   };
@@ -125,13 +145,14 @@ export function CalendarPage() {
   const filteredTransactions = useMemo(() => {
     return transactions.filter(tx => {
       if (tx.dateKey < scope.from || tx.dateKey > scope.to) return false;
+      if (visibleWalletIds && !visibleWalletIds.has(tx.walletId) && !visibleWalletIds.has(tx.toWalletId ?? '')) return false;
       if (search) {
         const cat = (categoryNames[tx.categoryId] ?? tx.categoryId).toLowerCase();
         if (!tx.note.toLowerCase().includes(search) && !cat.includes(search)) return false;
       }
       return true;
     });
-  }, [transactions, search, scope.from, scope.to]);
+  }, [transactions, search, scope.from, scope.to, visibleWalletIds]);
 
   const byDay = useMemo(() => {
     const map: Record<string, CalendarEvent[]> = {};
@@ -176,20 +197,26 @@ export function CalendarPage() {
     return { income, expense };
   }, [filteredTransactions, visibleStats]);
 
-  const today = todayKey();
   const monthExpense = monthStats.data?.expense ?? transactions
     .filter(tx => tx.type === 'expense' && tx.dateKey >= scope.from && tx.dateKey <= scope.to)
     .reduce((sum, tx) => sum + tx.amount, 0);
+  const todayTotal = todaySummary.data ? todaySummary.data.days[today]?.expense ?? 0 : undefined;
   const todayExpense = useMemo(() => {
-    if (monthStats.data) return monthStats.data.days[today]?.expense ?? 0;
-    return transactions
+    return todayTotal ?? transactions
       .filter(tx => tx.dateKey === today && tx.type === 'expense')
       .reduce((sum, tx) => sum + tx.amount, 0);
-  }, [transactions, today, monthStats.data]);
+  }, [transactions, today, todayTotal]);
+  const hideTodayExpense = hideAll || hideExpense;
+  const overDailyLimit = todayTotal !== undefined && budgetReady && budget.dailyLimit > 0 && todayTotal > budget.dailyLimit;
 
   const activeDaysCount = Object.keys(byDay).length;
   const displayName = user?.name || 'Daryl';
-  const greeting = getGreeting();
+  const greeting = getGreeting(now.getHours());
+
+  const closeCapture = () => {
+    setCaptureDate(null);
+    setManualCapture(false);
+  };
 
   const handleDayClick = (key: string) => {
     setSelectedDate(key);
@@ -251,7 +278,6 @@ export function CalendarPage() {
     return { income: inc, expense: exp, net: inc - exp };
   }, [dayViewDate, dayViewEvents, visibleStats]);
 
-  const isCurrentMonth = cursor.getFullYear() === new Date().getFullYear() && cursor.getMonth() === new Date().getMonth();
   const filteredDayIndex = dayViewDate ? filteredDayKeys.indexOf(dayViewDate) : -1;
   const hasActiveDayFilter = Boolean(searchQuery.trim());
   const canNavigatePrevDay = !hasActiveDayFilter || filteredDayIndex > 0;
@@ -267,8 +293,6 @@ export function CalendarPage() {
     const safeDailySpend = Math.round(remainingBudget / remainingDays);
     const monthPercent = budget.monthlyLimit > 0 ? Math.min(100, Math.round((monthExpense / budget.monthlyLimit) * 100)) : 0;
     const isOverMonth = budget.monthlyLimit > 0 && monthExpense > budget.monthlyLimit;
-    const isOverDay = budget.dailyLimit > 0 && todayExpense > budget.dailyLimit;
-
     // Count days within daily budget in the last 7 days
     let safeDaysCount = 0;
     for (let i = 0; i < 7; i++) {
@@ -283,10 +307,9 @@ export function CalendarPage() {
       safeDailySpend,
       monthPercent,
       isOverMonth,
-      isOverDay,
       safeDaysCount,
     };
-  }, [budget, monthExpense, todayExpense, monthStats.data, transactions]);
+  }, [budget, monthExpense, monthStats.data, transactions]);
 
   return (
     <div className="cm-home-screen" data-home-theme={homeTheme}>
@@ -335,33 +358,20 @@ export function CalendarPage() {
         </button>
       </header>
 
-      <div className="cm-toolkit-launcher">
-        <button
-          type="button"
-          className="cm-toolkit-launch"
-          onClick={() => setToolkitOpen(true)}
-          aria-haspopup="dialog"
-          aria-expanded={toolkitOpen}
-          aria-controls="cm-toolkit-dialog"
-        >
-          {homeTheme === 'sleepy-cat' ? (
-            <img className="cm-home-theme-cat" src={SLEEPY_CAT_IMAGE} width={78} height={52} alt="" />
-          ) : (
-            <span className="cm-toolkit-launch-icon" aria-hidden="true">
-              <PiggyBank size={28} />
-            </span>
-          )}
-          <span className="cm-toolkit-launch-copy">
-            <strong>Hũ & Chia bill</strong>
-            <small>Tiết kiệm • Chia tiền nhóm</small>
-            <span className="cm-toolkit-launch-today">
-              <Leaf size={14} />
-              <b>{todayExpense === 0 ? 'Hôm nay chưa chi tiêu' : `Hôm nay chi ${todayExpense.toLocaleString('vi-VN')}đ`}</b>
-            </span>
-          </span>
-          <Sparkles className="cm-toolkit-launch-sparkle" size={22} aria-hidden="true" />
-        </button>
-      </div>
+      <section className="cm-today-spending" aria-labelledby="cm-today-spending-title">
+        <div className="cm-today-spending-heading">
+          <span className="cm-today-spending-icon"><ArrowUpRight size={19} aria-hidden="true" /></span>
+          <div>
+            <h2 id="cm-today-spending-title">Hôm nay đã chi</h2>
+            {budgetReady && budget.dailyLimit > 0 && <small>Hạn mức ngày {budget.dailyLimit.toLocaleString('vi-VN')}đ</small>}
+          </div>
+        </div>
+        <div className="cm-today-spending-value" aria-live="polite">
+          {hideTodayExpense ? <strong aria-label="Đã ẩn số tiền">••••••</strong>
+            : todayTotal !== undefined ? <strong className={overDailyLimit ? 'over-limit' : undefined}>{todayTotal.toLocaleString('vi-VN')}đ</strong>
+            : <small>{todaySummary.isError ? 'Chưa tải được' : 'Đang tải…'}</small>}
+        </div>
+      </section>
 
       {/* Mode Switcher & Utility Icons */}
       <div className="cm-toolbar-row">
@@ -533,11 +543,16 @@ export function CalendarPage() {
             Tháng: {hideAll ? '••••' : `${monthExpense.toLocaleString('vi-VN')}đ`} /{' '}
             {budget.monthlyLimit.toLocaleString('vi-VN')}đ ({budgetMetrics.monthPercent}%)
           </small>
-          <small className={budgetMetrics.isOverDay ? 'danger-text' : ''}>
-            Hôm nay: {hideAll ? '••••' : `${todayExpense.toLocaleString('vi-VN')}đ`} /{' '}
-            {budget.dailyLimit.toLocaleString('vi-VN')}đ
-          </small>
         </div>
+      </div>
+
+      <div className="cm-calendar-wallet-filter" role="group" aria-label="Lọc theo ví và ngân hàng">
+        {walletGroups.map(({ value, label, icon: Icon }) => (
+          <button key={value} type="button" aria-pressed={walletGroup === value}
+            onClick={() => setWalletGroup(current => current === value ? null : value)}>
+            <Icon size={16} aria-hidden="true" /> {label}
+          </button>
+        ))}
       </div>
 
       {/* Main Monthly Calendar Card */}
@@ -892,9 +907,11 @@ export function CalendarPage() {
         <ExpenseCapture
           selectedDate={captureDate}
           initialType={captureType}
-          onClose={() => setCaptureDate(null)}
+          defaultWalletId={selectedWalletId}
+          initialStep={manualCapture ? 'form' : 'camera'}
+          onClose={closeCapture}
           onSaved={() => {
-            setCaptureDate(null);
+            closeCapture();
             void reload(true);
           }}
         />
@@ -922,6 +939,25 @@ export function CalendarPage() {
         />
       )}
 
+      {user && onEntryReminderHandled && (
+        <CalendarReminderDialog
+          key={user.id}
+          userId={user.id}
+          onHandled={onEntryReminderHandled}
+          waitingForBudget={isCurrentMonth && (budgetLoading || monthStats.isPending)}
+          monthExpense={isCurrentMonth ? monthStats.data?.expense : undefined}
+          monthlyLimit={budgetReady ? budget.monthlyLimit : 0}
+          hideBudgetUsage={hideAll || hideExpense}
+          needsExpenseReminder={isCurrentMonth && now.getHours() >= 18 && (monthStats.data?.expense ?? 0) > 0 && todayExpense === 0}
+          onViewBudget={() => setBudgetModalOpen(true)}
+          onRecordExpense={() => {
+            setCaptureType('expense');
+            setCaptureDate(todayKey());
+            setManualCapture(true);
+          }}
+        />
+      )}
+
       {/* Spending Limit & Budget Advisor Modal */}
       {budgetModalOpen && (
         <SpendingLimitModal
@@ -933,14 +969,6 @@ export function CalendarPage() {
         />
       )}
 
-      {/* Smart Financial Toolkit Modal (Savings Jar, Debt Book, Subscriptions, AI Coach, Bill Splitter, Badges) */}
-      {toolkitOpen && (
-        <SmartToolkitModal
-          transactions={transactions}
-          onClose={() => setToolkitOpen(false)}
-          onTransactionAdded={() => void reload(true)}
-        />
-      )}
       {themePickerOpen && (
         <HomeThemePicker onClose={() => setThemePickerOpen(false)} />
       )}
@@ -956,8 +984,7 @@ function todayKey() {
   return toDateKey(new Date());
 }
 
-function getGreeting() {
-  const hour = new Date().getHours();
+function getGreeting(hour: number) {
   if (hour >= 5 && hour < 12) return { text: 'Chào buổi sáng', emoji: '☀️' };
   if (hour >= 12 && hour < 18) return { text: 'Chào buổi chiều', emoji: '🌤️' };
   return { text: 'Chào buổi tối', emoji: '🌙' };
