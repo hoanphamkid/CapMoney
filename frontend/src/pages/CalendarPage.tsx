@@ -71,6 +71,7 @@ export function CalendarPage({ onEntryReminderHandled }: { onEntryReminderHandle
   const [dayViewDate, setDayViewDate] = useState<string | null>(null);
   const [dayViewLayout, setDayViewLayout] = useState<'timeline' | 'grid' | 'list'>('grid');
   const [daySlideAnim, setDaySlideAnim] = useState<'next' | 'prev' | null>(null);
+  const dayViewBodyRef = useRef<HTMLDivElement>(null);
   const [captureDate, setCaptureDate] = useState<string | null>(null);
   const [captureType, setCaptureType] = useState<'expense' | 'income'>('expense');
   const [manualCapture, setManualCapture] = useState(false);
@@ -263,6 +264,10 @@ export function CalendarPage({ onEntryReminderHandled }: { onEntryReminderHandle
     if (!dayViewDate) return [];
     return byDay[dayViewDate] ?? [];
   }, [dayViewDate, byDay]);
+
+  useEffect(() => {
+    if (dayViewBodyRef.current) dayViewBodyRef.current.scrollTop = 0;
+  }, [dayViewDate, dayViewLayout]);
 
   const dayViewNet = useMemo(() => {
     if (dayViewDate && visibleStats) {
@@ -728,6 +733,7 @@ export function CalendarPage({ onEntryReminderHandled }: { onEntryReminderHandle
           </nav>
 
           <div
+            ref={dayViewBodyRef}
             className={`cm-day-view-body ${daySlideAnim ? `slide-${daySlideAnim}` : ''}`}
             onAnimationEnd={() => setDaySlideAnim(null)}
           >
