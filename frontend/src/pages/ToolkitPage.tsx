@@ -60,10 +60,23 @@ export function ToolkitPage() {
   const [customDeposit, setCustomDeposit] = useState('');
   const [billTotal, setBillTotal] = useState('450000');
   const [people, setPeople] = useState(4);
+  const [peopleInput, setPeopleInput] = useState('4');
   const [tip, setTip] = useState(0);
   const [splitNames, setSplitNames] = useState<string[]>(['Bạn', 'Người 2', 'Người 3', 'Người 4']);
   const [showSplitDetails, setShowSplitDetails] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  const selectPeople = (count: number) => {
+    setPeople(count);
+    setPeopleInput(String(count));
+  };
+
+  const updatePeopleInput = (rawValue: string) => {
+    const value = rawValue.replace(/\D/g, '').slice(0, 3);
+    setPeopleInput(value);
+    const count = Number(value);
+    if (count >= 1 && count <= 100) setPeople(count);
+  };
 
   useEffect(() => { window.scrollTo(0, 0); }, []);
 
@@ -314,11 +327,11 @@ export function ToolkitPage() {
           <div className="cm-toolkit-body cm-toolkit-new-body fade-in">
             <div className="cm-split-result-box cm-split-result-new"><small>Mỗi người cần đóng</small><strong>{perPerson.toLocaleString('vi-VN')}đ</strong><span>Đã làm tròn đến hàng nghìn · {people} người</span></div>
             <label className="cm-toolkit-field"><span>Tổng hóa đơn</span><div><input inputMode="numeric" value={numericBill ? numericBill.toLocaleString('vi-VN') : ''} onChange={event => setBillTotal(event.target.value.replace(/[^0-9]/g, ''))} placeholder="450.000" /><b>đ</b></div></label>
-            <div className="cm-toolkit-control-card"><div><strong>Số người chia</strong><span>{people} người</span></div><div className="cm-toolkit-choice-grid">{[2, 3, 4, 5, 6, 8, 10].map(value => <button key={value} type="button" className={people === value ? 'active' : ''} onClick={() => setPeople(value)}>÷{value}</button>)}</div></div>
+            <div className="cm-toolkit-control-card"><div><strong>Số người chia</strong><span>{people} người</span></div><div className="cm-toolkit-choice-grid">{[2, 3, 4, 5, 6, 8, 10].map(value => <button key={value} type="button" className={people === value ? 'active' : ''} onClick={() => selectPeople(value)}>÷{value}</button>)}</div><label className="cm-toolkit-people-custom"><span>Tùy chỉnh (1–100 người)</span><input type="text" inputMode="numeric" pattern="[0-9]*" maxLength={3} aria-label="Số người muốn chia bill" value={peopleInput} onChange={event => updatePeopleInput(event.target.value)} onBlur={() => setPeopleInput(String(people))} /></label></div>
             <div className="cm-toolkit-control-card"><div><strong>Phí dịch vụ / tip</strong><span>{tip}%</span></div><div className="cm-toolkit-choice-grid">{[0, 5, 8, 10].map(value => <button key={value} type="button" className={tip === value ? 'active' : ''} onClick={() => setTip(value)}>+{value}%</button>)}</div></div>
             <button type="button" className="cm-toolkit-outline-btn" onClick={() => setShowSplitDetails(value => !value)}>{showSplitDetails ? 'Ẩn danh sách người' : 'Đặt tên từng người'}</button>
             {showSplitDetails && <div className="cm-split-names">
-              {splitRows.map((row, index) => <label key={index}><span>{index + 1}</span><input value={splitNames[index] || ''} placeholder={row.name} onChange={event => setSplitNames(current => current.map((name, item) => item === index ? event.target.value : name))} /></label>)}
+              {splitRows.map((row, index) => <label key={index}><span>{index + 1}</span><input value={splitNames[index] || ''} placeholder={row.name} onChange={event => setSplitNames(current => { const next = [...current]; next[index] = event.target.value; return next; })} /></label>)}
               <div className="cm-split-breakdown">{splitRows.map(row => <div key={row.name}><span>{row.name}</span><b>{row.amount.toLocaleString('vi-VN')}đ</b></div>)}</div>
             </div>}
             <button type="button" className="cm-toolkit-primary-btn cm-toolkit-copy-btn" onClick={() => void copySplit}>{copied ? <Check size={17} /> : <Copy size={17} />}{copied ? 'Đã sao chép tin nhắn' : 'Sao chép để gửi nhóm'}</button>

@@ -269,6 +269,23 @@ export function CalendarPage({ onEntryReminderHandled }: { onEntryReminderHandle
     if (dayViewBodyRef.current) dayViewBodyRef.current.scrollTop = 0;
   }, [dayViewDate, dayViewLayout]);
 
+  const isDayViewOpen = Boolean(dayViewDate);
+  useEffect(() => {
+    if (!isDayViewOpen) return;
+
+    const root = document.documentElement;
+    const body = document.body;
+    const previousRootOverflow = root.style.overflow;
+    const previousBodyOverflow = body.style.overflow;
+    root.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+
+    return () => {
+      root.style.overflow = previousRootOverflow;
+      body.style.overflow = previousBodyOverflow;
+    };
+  }, [isDayViewOpen]);
+
   const dayViewNet = useMemo(() => {
     if (dayViewDate && visibleStats) {
       const { income, expense } = visibleStats.days[dayViewDate] ?? { income: 0, expense: 0 };
